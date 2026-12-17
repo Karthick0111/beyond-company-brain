@@ -1,0 +1,203 @@
+"""SQLite storage. One file, no external services, so a deployment is one container + one volume."""
+from __future__ import annotations
+
+import os
+import sqlite3
+
+from .config import settings
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS roles (
+    name        TEXT PRIMARY KEY,
+    clearance   INTEGER NOT NULL DEFAULT 1 CHECK (clearance BETWEEN 0 AND 3),
+    description TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS teams (
+    id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS users (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    email         TEXT NOT NULL UNIQUE,
+    name          TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    role          TEXT NOT NULL REFERENCES roles(name),
+    is_admin      INTEGER NOT NULL DEFAULT 0,
+    active        INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS user_teams (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+    PRIMARY KEY (user_id, team_id)
+);
+CREATE TABLE IF NOT EXISTS documents (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    title          TEXT NOT NULL,
+    body           TEXT NOT NULL,
+    source         TEXT NOT NULL DEFAULT '',
+    classification INTEGER NOT NULL DEFAULT 1 CHECK (classification BETWEEN 0 AND 3),
+    owner_id       INTEGER REFERENCES users(id),
+    flagged        INTEGER NOT NULL DEFAULT 0,  -- looks like it contains instructions aimed at the AI
+    created_at     TEXT NOT NULL DEFAULT (datetime('now'))
+);
+-- Who may read a document. No rows = owner only (deny by default).
+CREATE TABLE IF NOT EXISTS document_acl (
+    doc_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    kind   TEXT NOT NULL CHECK (kind IN ('everyone','team','role','user','email','group')),
+    ref    TEXT NOT NULL DEFAULT '',  -- team id / role name / user id / email / external group; '' for everyone
+    PRIMARY KEY (doc_id, kind, ref)
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+    text, title, doc_id UNINDEXED, ord UNINDEXED, tokenize='porter unicode61'
+);
+CREATE TABLE IF NOT EXISTS memories (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope          TEXT NOT NULL CHECK (scope IN ('user','team','company')),
+    scope_ref      TEXT NOT NULL DEFAULT '',  -- user id / team id / ''
+    content        TEXT NOT NULL,
+    classification INTEGER NOT NULL DEFAULT 1,
+    created_by     INTEGER NOT NULL REFERENCES users(id),
+    created_at     TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS conversations (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title      TEXT NOT NULL DEFAULT '',
+    taint      INTEGER NOT NULL DEFAULT 0,  -- highest classification this conversation has touched
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS messages (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    role            TEXT NOT NULL CHECK (role IN ('user','assistant')),
+    content         TEXT NOT NULL,
+    sources         TEXT NOT NULL DEFAULT '[]',
+    created_at      TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS audit_log (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts      TEXT NOT NULL DEFAULT (datetime('now')),
+    user_id INTEGER,
+    action  TEXT NOT NULL,
+    detail  TEXT NOT NULL DEFAULT '{}'
+);
+-- Membership of groups that live in an external system (e.g. Google Groups), kept by connectors.
+CREATE TABLE IF NOT EXISTS external_group_members (
+    group_email  TEXT NOT NULL,
+    member_email TEXT NOT NULL,
+    PRIMARY KEY (group_email, member_email)
+);
+CREATE TABLE IF NOT EXISTS connector_runs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    connector   TEXT NOT NULL,
+    started_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    finished_at TEXT,
+    ok          INTEGER,
+    stats       TEXT NOT NULL DEFAULT '{}',
+    error       TEXT NOT NULL DEFAULT ''
+);
+-- One embedding per search chunk (chunk_id = chunks_fts.rowid), for semantic search.
+CREATE TABLE IF NOT EXISTS chunk_vectors (
+    chunk_id INTEGER PRIMARY KEY,
+    doc_id   INTEGER NOT NULL,
+    model    TEXT NOT NULL,
+    vec      BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chunk_vectors_doc ON chunk_vectors(doc_id);
+CREATE TABLE IF NOT EXISTS index_state (
+    key   TEXT PRIMARY KEY,
+    value INTEGER NOT NULL
+);
+-- Files a connector could not index, so they are not downloaded again until they change.
+CREATE TABLE IF NOT EXISTS connector_skips (
+    external_id TEXT PRIMARY KEY,
+    connector   TEXT NOT NULL,
+    version     TEXT NOT NULL,
+    reason      TEXT NOT NULL
+);
+-- Other companies whose Company Brain may exchange questions with this one.
+CREATE TABLE IF NOT EXISTS partners (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    name               TEXT NOT NULL UNIQUE,           -- their federation name
+    base_url           TEXT NOT NULL,
+    public_key         TEXT NOT NULL,                  -- their Ed25519 public key (base64)
+    team_id            INTEGER NOT NULL REFERENCES teams(id),  -- share a document with this team to share it with them
+    max_classification INTEGER NOT NULL DEFAULT 1,     -- highest classification they may ever receive
+    outbound_max_taint INTEGER NOT NULL DEFAULT 1,     -- conversations above this may not send them questions
+    enabled            INTEGER NOT NULL DEFAULT 1,
+    created_at         TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS federation_identity (
+    id          INTEGER PRIMARY KEY CHECK (id = 1),
+    private_key TEXT NOT NULL
+);
+-- Every question a partner has sent: makes retries idempotent and replays harmless.
+CREATE TABLE IF NOT EXISTS federation_requests (
+    id          TEXT PRIMARY KEY,
+    partner_id  INTEGER NOT NULL,
+    received_at TEXT NOT NULL DEFAULT (datetime('now')),
+    response    TEXT
+);
+CREATE TABLE IF NOT EXISTS feedback (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    user_id    INTEGER NOT NULL REFERENCES users(id),
+    rating     INTEGER NOT NULL CHECK (rating IN (-1, 1)),
+    comment    TEXT NOT NULL DEFAULT '',
+    ts         TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (message_id, user_id)
+);
+"""
+
+
+def connect(path: str | None = None) -> sqlite3.Connection:
+    path = path or settings.db_path
+    if path != ":memory:":
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    conn = sqlite3.connect(path, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA journal_mode = WAL")
+    return conn
+
+
+# Columns added after the first release. Applied to old and new databases alike.
+_ADDED_COLUMNS = [
+    ("users", "sso_subject", "TEXT"),                       # "<issuer>|<sub>" once linked to SSO
+    ("documents", "connector", "TEXT NOT NULL DEFAULT ''"),  # '' = added by hand
+    ("documents", "external_id", "TEXT"),
+    ("documents", "url", "TEXT NOT NULL DEFAULT ''"),
+    ("documents", "external_version", "TEXT NOT NULL DEFAULT ''"),
+    ("documents", "synced_at", "TEXT"),                     # last time permissions were re-checked at the source
+]
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    for table, column, decl in _ADDED_COLUMNS:
+        existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+    acl_sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'document_acl'").fetchone()["sql"]
+    if "'email'" not in acl_sql:  # widen the CHECK constraint (SQLite needs a table rebuild)
+        conn.executescript("""
+            ALTER TABLE document_acl RENAME TO document_acl_old;
+            CREATE TABLE document_acl (
+                doc_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                kind   TEXT NOT NULL CHECK (kind IN ('everyone','team','role','user','email','group')),
+                ref    TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (doc_id, kind, ref)
+            );
+            INSERT INTO document_acl SELECT doc_id, kind, ref FROM document_acl_old;
+            DROP TABLE document_acl_old;
+        """)
+    conn.executescript("""
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_external ON documents(external_id) WHERE external_id IS NOT NULL;
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_users_sso ON users(sso_subject) WHERE sso_subject IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_group_member ON external_group_members(member_email);
+    """)
+
+
+def init(conn: sqlite3.Connection) -> None:
+    conn.executescript(SCHEMA)
+    _migrate(conn)
+    conn.commit()

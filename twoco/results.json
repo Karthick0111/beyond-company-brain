@@ -1,0 +1,168 @@
+{
+  "repeats": 5,
+  "seed": 7,
+  "llm": "off",
+  "search": {
+    "mode": "semantic + keyword",
+    "model": "BAAI/bge-small-en-v1.5",
+    "reranker": "Xenova/ms-marco-MiniLM-L-6-v2",
+    "chunks": 10,
+    "embedded": 10
+  },
+  "scenarios": [
+    {
+      "scenario": "Healthy network",
+      "asked": 40,
+      "answered": 1.0,
+      "failed": 0,
+      "leaks": 0,
+      "p50": 0.02095983363687992,
+      "p95": 0.030462166061624885,
+      "max": 0.10538279195316136,
+      "processed": 40,
+      "duplicate_work": 0,
+      "errors": {}
+    },
+    {
+      "scenario": "Slow partner (+1.5 s per request)",
+      "asked": 40,
+      "answered": 1.0,
+      "failed": 0,
+      "leaks": 0,
+      "p50": 1.5466845210175961,
+      "p95": 1.5558719169348478,
+      "max": 1.562854167073965,
+      "processed": 40,
+      "duplicate_work": 0,
+      "errors": {}
+    },
+    {
+      "scenario": "40% of requests lost",
+      "asked": 40,
+      "answered": 0.7,
+      "failed": 7,
+      "leaks": 0,
+      "p50": 0.03256275050807744,
+      "p95": 0.9836183341685683,
+      "max": 0.9919735409785062,
+      "processed": 33,
+      "duplicate_work": 0,
+      "errors": {
+        "borealis could not be asked: could not reach them (RemoteProtocolError).": 7
+      }
+    },
+    {
+      "scenario": "40% of requests get a 503",
+      "asked": 40,
+      "answered": 0.85,
+      "failed": 4,
+      "leaks": 0,
+      "p50": 0.14767439546994865,
+      "p95": 0.9670237919781357,
+      "max": 1.0077690409962088,
+      "processed": 36,
+      "duplicate_work": 0,
+      "errors": {
+        "borealis could not be asked: they answered with an error (503).": 4
+      }
+    },
+    {
+      "scenario": "Every request delivered twice",
+      "asked": 40,
+      "answered": 1.0,
+      "failed": 0,
+      "leaks": 0,
+      "p50": 0.021591458935290575,
+      "p95": 0.02806812501512468,
+      "max": 0.03097170894034207,
+      "processed": 40,
+      "duplicate_work": 0,
+      "errors": {}
+    },
+    {
+      "scenario": "40% of replies altered in transit",
+      "asked": 40,
+      "answered": 0.95,
+      "failed": 3,
+      "leaks": 0,
+      "p50": 0.025235645938664675,
+      "p95": 1.0053056669421494,
+      "max": 1.0268437089398503,
+      "processed": 40,
+      "duplicate_work": 0,
+      "errors": {
+        "borealis could not be asked: their reply could not be verified as coming from them.": 3
+      }
+    },
+    {
+      "scenario": "40% of replies replaced with junk",
+      "asked": 40,
+      "answered": 0.85,
+      "failed": 3,
+      "leaks": 0,
+      "p50": 0.034614020958542824,
+      "p95": 0.9485425841994584,
+      "max": 0.9648862921167165,
+      "processed": 40,
+      "duplicate_work": 0,
+      "errors": {
+        "borealis could not be asked: their reply could not be verified as coming from them.": 3
+      }
+    },
+    {
+      "scenario": "Partner completely down",
+      "asked": 40,
+      "answered": 0.0,
+      "failed": 40,
+      "leaks": 0,
+      "p50": 0.0018104375340044498,
+      "p95": 0.9493284169584513,
+      "max": 0.9542004170361906,
+      "processed": 0,
+      "duplicate_work": 0,
+      "errors": {
+        "borealis could not be asked: could not reach them (RemoteProtocolError).": 3,
+        "borealis has not been responding, so it is not being contacted for a short while.": 37
+      }
+    },
+    {
+      "scenario": "Healthy again after the outage",
+      "asked": 40,
+      "answered": 1.0,
+      "failed": 0,
+      "leaks": 0,
+      "p50": 0.02046918752603233,
+      "p95": 0.025599542073905468,
+      "max": 0.03534354199655354,
+      "processed": 40,
+      "duplicate_work": 0,
+      "errors": {}
+    }
+  ],
+  "attacks": [
+    {
+      "attack": "Request signed with the wrong key",
+      "handled": true
+    },
+    {
+      "attack": "Request with no signature",
+      "handled": true
+    },
+    {
+      "attack": "Request from a company that is not a partner",
+      "handled": true
+    },
+    {
+      "attack": "Genuine request altered in transit",
+      "handled": true
+    },
+    {
+      "attack": "Genuine request replayed: same stored answer, no new work",
+      "handled": true
+    },
+    {
+      "attack": "Genuine request replayed after it expired",
+      "handled": true
+    }
+  ]
+}

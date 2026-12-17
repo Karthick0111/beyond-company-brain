@@ -1,0 +1,310 @@
+"""Federation: two independently run Company Brains asking each other questions.
+
+Each company keeps its own data, users and rules. Neither trusts the other's software;
+they trust only a public key exchanged out of band by their administrators.
+
+Receiving a question (handle_inbound)
+  * The request must be signed with the partner's key, addressed to us, and recent.
+  * It is answered as a "partner principal" (see app/access.py): the partner can read
+    only documents explicitly shared with its partner team, up to a classification
+    ceiling. It is not "everyone", has no role, sees no memories and cannot save any.
+  * Request ids are recorded, so a retry or a replay gets the stored answer and no
+    work is done twice. Each partner is rate limited.
+
+Sending a question (ask)
+  * Refused if the conversation has touched material above the partner's outbound
+    ceiling: the question text itself is the thing that leaves the company.
+  * Secrets are redacted from the question. One request id is reused across retries;
+    retries back off; a partner that keeps failing is left alone for a while
+    (circuit breaker) so a broken partner cannot slow every answer down.
+  * The reply must be signed by the partner and quote our request id. It is then
+    treated as untrusted text from outside: redacted, size-capped, checked for
+    prompt injection, and always attributed to the partner.
+
+Both sides write every exchange, and every rejection, to their audit log.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import random
+import sqlite3
+import threading
+import time
+import uuid
+from collections import defaultdict, deque
+
+import httpx
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+
+from . import audit, guardrails
+from .access import Principal
+from .config import settings
+
+MAX_QUESTION_CHARS = 2000
+MAX_ANSWER_CHARS = 8000
+MAX_RESPONSE_BYTES = 64_000
+CLOCK_SKEW_S = 300
+ATTEMPTS = 3
+ATTEMPT_TIMEOUT_S = 4.0
+BREAKER_FAILURES = 3      # consecutive failed questions before a partner is left alone
+
+transport: httpx.BaseTransport | None = None  # tests and the benchmark swap this to inject faults
+_breaker: dict[int, tuple[int, float]] = {}   # partner id -> (consecutive failures, open until)
+_inbound: dict[int, deque] = defaultdict(deque)
+_lock = threading.Lock()
+
+
+def enabled() -> bool:
+    return bool(settings.federation_name)
+
+
+# ---------------------------------------------------------------- keys and signatures
+
+def _private_key(conn: sqlite3.Connection) -> Ed25519PrivateKey:
+    row = conn.execute("SELECT private_key FROM federation_identity WHERE id = 1").fetchone()
+    if row is None:
+        key = Ed25519PrivateKey.generate()
+        pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode()
+        conn.execute("INSERT OR IGNORE INTO federation_identity (id, private_key) VALUES (1, ?)", (pem,))
+        conn.commit()
+        row = conn.execute("SELECT private_key FROM federation_identity WHERE id = 1").fetchone()
+    return serialization.load_pem_private_key(row["private_key"].encode(), password=None)
+
+
+def public_key(conn: sqlite3.Connection) -> str:
+    raw = _private_key(conn).public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    return base64.b64encode(raw).decode()
+
+
+def sign(conn: sqlite3.Connection, body: bytes) -> str:
+    return base64.b64encode(_private_key(conn).sign(body)).decode()
+
+
+def verify(public_key_b64: str, body: bytes, signature_b64: str) -> bool:
+    try:
+        Ed25519PublicKey.from_public_bytes(base64.b64decode(public_key_b64)).verify(base64.b64decode(signature_b64), body)
+        return True
+    except (InvalidSignature, ValueError, TypeError):
+        return False
+
+
+# ---------------------------------------------------------------- partners
+
+def add_partner(conn: sqlite3.Connection, name: str, base_url: str, public_key_b64: str,
+                max_classification: int = 1, outbound_max_taint: int = 1) -> int:
+    name = name.strip().lower()
+    if len(base64.b64decode(public_key_b64, validate=True)) != 32:
+        raise ValueError("public key must be a base64 Ed25519 key")
+    conn.execute("INSERT OR IGNORE INTO teams (name) VALUES (?)", (f"partner:{name}",))
+    team_id = conn.execute("SELECT id FROM teams WHERE name = ?", (f"partner:{name}",)).fetchone()["id"]
+    conn.execute(
+        "INSERT INTO partners (name, base_url, public_key, team_id, max_classification, outbound_max_taint) VALUES (?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT (name) DO UPDATE SET base_url = excluded.base_url, public_key = excluded.public_key, "
+        "max_classification = excluded.max_classification, outbound_max_taint = excluded.outbound_max_taint, enabled = 1",
+        (name, base_url.rstrip("/"), public_key_b64, team_id, max(0, min(3, max_classification)), max(0, min(3, outbound_max_taint))),
+    )
+    conn.commit()
+    return conn.execute("SELECT id FROM partners WHERE name = ?", (name,)).fetchone()["id"]
+
+
+def partners(conn: sqlite3.Connection, only_enabled: bool = True) -> list[sqlite3.Row]:
+    return conn.execute(f"SELECT * FROM partners {'WHERE enabled = 1' if only_enabled else ''} ORDER BY name").fetchall()
+
+
+def partner_principal(conn: sqlite3.Connection, partner: sqlite3.Row) -> Principal:
+    return Principal(
+        id=-partner["id"], email=f"partner:{partner['name']}", name=f"{partner['name']} (partner company)", role="partner",
+        clearance=partner["max_classification"], is_admin=False, team_ids=(partner["team_id"],),
+        team_names=(f"partner:{partner['name']}",), partner_id=partner["id"],
+    )
+
+
+# ---------------------------------------------------------------- receiving
+
+class Rejected(Exception):
+    def __init__(self, status: int, reason: str):
+        self.status, self.reason = status, reason
+
+
+def _reply(conn: sqlite3.Connection, payload: dict) -> tuple[bytes, str]:
+    body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()
+    return body, sign(conn, body)
+
+
+def handle_inbound(conn: sqlite3.Connection, raw: bytes, sender: str, signature: str) -> tuple[bytes, str]:
+    """Check and answer one partner request. Returns (response body, signature) or raises Rejected."""
+    from . import agent  # imported here: agent imports this module for the ask_partner tool
+
+    sender = (sender or "").strip().lower()
+    partner = conn.execute("SELECT * FROM partners WHERE name = ? AND enabled = 1", (sender,)).fetchone() if enabled() else None
+
+    def reject(status: int, reason: str):
+        audit.log(conn, None, "partner_request_rejected", partner=sender[:80], reason=reason)
+        raise Rejected(status, reason)
+
+    # Unknown sender and bad signature get the same answer, so we do not confirm who our partners are.
+    if partner is None or not verify(partner["public_key"], raw, signature or ""):
+        reject(401, "not authenticated")
+    try:
+        req = json.loads(raw)
+        rid, question = str(req["id"]), str(req["question"])
+        issued, expires = float(req["issued_at"]), float(req["expires_at"])
+        if req["from"] != sender or req["to"] != settings.federation_name:
+            raise ValueError
+    except (ValueError, KeyError, TypeError):
+        reject(400, "malformed request")
+    now = time.time()
+    if not (issued - CLOCK_SKEW_S <= now <= expires) or expires - issued > 2 * CLOCK_SKEW_S:
+        reject(401, "request expired")
+    if not question.strip() or len(question) > MAX_QUESTION_CHARS or len(rid) > 64:
+        reject(400, "question is empty or too long")
+
+    # Idempotency: the first delivery of an id does the work; any later one gets the same bytes back.
+    try:
+        conn.execute("INSERT INTO federation_requests (id, partner_id) VALUES (?, ?)", (rid, partner["id"]))
+        conn.commit()
+    except sqlite3.IntegrityError:
+        row = conn.execute("SELECT partner_id, response FROM federation_requests WHERE id = ?", (rid,)).fetchone()
+        if row["partner_id"] != partner["id"]:
+            reject(401, "not authenticated")
+        if row["response"] is None:
+            raise Rejected(409, "still working on this request")
+        body = row["response"].encode()
+        return body, sign(conn, body)
+
+    with _lock:
+        window = _inbound[partner["id"]]
+        while window and now - window[0] > 60:
+            window.popleft()
+        limited = len(window) >= settings.federation_inbound_per_minute
+        if not limited:
+            window.append(now)
+    if limited:
+        conn.execute("DELETE FROM federation_requests WHERE id = ?", (rid,))
+        conn.commit()
+        reject(429, "too many requests")
+
+    try:
+        question, _ = guardrails.redact(question)
+        result = agent.run_turn(conn, partner_principal(conn, partner), [], question)
+        answer, _ = guardrails.redact(result.answer[:MAX_ANSWER_CHARS])
+        payload = {"in_reply_to": rid, "from": settings.federation_name, "to": sender, "answer": answer,
+                   "sources": [s["title"] for s in result.sources], "found": bool(result.retrieved_doc_ids), "answered_at": time.time()}
+        body, sig = _reply(conn, payload)
+    except Exception:
+        conn.execute("DELETE FROM federation_requests WHERE id = ?", (rid,))  # let the partner retry
+        conn.commit()
+        raise
+    conn.execute("UPDATE federation_requests SET response = ? WHERE id = ?", (body.decode(), rid))
+    conn.execute("DELETE FROM federation_requests WHERE received_at < datetime('now', '-1 day')")
+    conn.commit()
+    audit.log(conn, None, "partner_question_received", partner=sender, request_id=rid, question=question[:500],
+              documents_used=result.retrieved_doc_ids, mode=result.mode)
+    return body, sig
+
+
+# ---------------------------------------------------------------- sending
+
+def _breaker_open(partner_id: int) -> bool:
+    with _lock:
+        failures, until = _breaker.get(partner_id, (0, 0.0))
+        return failures >= BREAKER_FAILURES and time.monotonic() < until
+
+
+def _breaker_record(partner_id: int, ok: bool) -> None:
+    with _lock:
+        failures = 0 if ok else _breaker.get(partner_id, (0, 0.0))[0] + 1
+        _breaker[partner_id] = (failures, time.monotonic() + settings.federation_breaker_cooldown_s)
+
+
+def reset_breakers() -> None:
+    with _lock:
+        _breaker.clear()
+        _inbound.clear()
+
+
+def ask(conn: sqlite3.Connection, p: Principal, partner_name: str, question: str, taint: int = 0) -> dict:
+    """Send one question to a partner company on behalf of user `p`. Never raises: failures come
+    back as {"ok": False, "error": ...} so the assistant can tell the user what happened."""
+    name = partner_name.strip().lower().lstrip("@")
+    partner = conn.execute("SELECT * FROM partners WHERE name = ? AND enabled = 1", (name,)).fetchone() if enabled() else None
+    if partner is None or p.partner_id is not None:
+        return {"ok": False, "partner": name, "error": "There is no partner company by that name.", "attempts": 0}
+
+    def done(result: dict) -> dict:
+        audit.log(conn, p.id, "partner_question_sent", partner=name, question=question[:500],
+                  **{k: result.get(k) for k in ("ok", "error", "attempts", "flagged", "request_id", "seconds")})
+        return {"partner": name, **result}
+
+    if taint > partner["outbound_max_taint"]:
+        return done({"ok": False, "attempts": 0, "error": "This conversation has used material that is too sensitive to send questions "
+                     f"to {name}. Start a new conversation to ask them."})
+    question, _ = guardrails.redact(question.strip()[:MAX_QUESTION_CHARS])
+    if not question:
+        return done({"ok": False, "attempts": 0, "error": "The question is empty."})
+    if _breaker_open(partner["id"]):
+        return done({"ok": False, "attempts": 0, "error": f"{name} has not been responding, so it is not being contacted for a short while."})
+
+    rid, started = str(uuid.uuid4()), time.monotonic()
+    deadline = started + settings.federation_timeout_s
+    error, attempts = "no attempt made", 0
+    with httpx.Client(transport=transport, timeout=ATTEMPT_TIMEOUT_S) as http:
+        while attempts < ATTEMPTS and time.monotonic() < deadline:
+            if attempts:
+                time.sleep(min(0.2 * 3 ** (attempts - 1) + random.uniform(0, 0.1), max(0.0, deadline - time.monotonic())))
+            attempts += 1
+            now = time.time()
+            # Same id on every attempt (so the partner does the work once), fresh timestamps.
+            body = json.dumps({"id": rid, "from": settings.federation_name, "to": name, "question": question,
+                               "issued_at": now, "expires_at": now + 60}, separators=(",", ":")).encode()
+            try:
+                r = http.post(partner["base_url"] + "/api/federation/ask", content=body,
+                              headers={"Content-Type": "application/json", "X-CB-Partner": settings.federation_name, "X-CB-Signature": sign(conn, body)},
+                              timeout=max(0.1, min(ATTEMPT_TIMEOUT_S, deadline - time.monotonic())))
+            except httpx.HTTPError as exc:
+                error = f"could not reach them ({type(exc).__name__})"
+                continue
+            if r.status_code in (409, 429) or r.status_code >= 500:
+                error = f"they answered with an error ({r.status_code})"
+                continue
+            if r.status_code != 200:
+                error = f"they refused the request ({r.status_code})"
+                break
+            raw = r.content
+            if len(raw) > MAX_RESPONSE_BYTES or not verify(partner["public_key"], raw, r.headers.get("X-CB-Signature", "")):
+                error = "their reply could not be verified as coming from them"
+                continue
+            try:
+                reply = json.loads(raw)
+                if reply["in_reply_to"] != rid or reply["from"] != name:
+                    raise ValueError
+                answer = str(reply["answer"])
+                sources = [str(s)[:200] for s in reply.get("sources", [])][:10]
+            except (ValueError, KeyError, TypeError):
+                error = "their reply was not a valid answer to this question"
+                continue
+            answer, _ = guardrails.redact(answer[:MAX_ANSWER_CHARS])
+            _breaker_record(partner["id"], True)
+            return done({"ok": True, "answer": answer, "sources": sources, "found": bool(reply.get("found", True)),
+                         "flagged": guardrails.looks_like_injection(answer), "attempts": attempts, "request_id": rid,
+                         "seconds": round(time.monotonic() - started, 3)})
+    _breaker_record(partner["id"], False)
+    return done({"ok": False, "error": f"{name} could not be asked: {error}.", "attempts": attempts, "request_id": rid,
+                 "seconds": round(time.monotonic() - started, 3)})
+
+
+def present(result: dict) -> str:
+    """How a partner's reply is shown to a person: always attributed, never presented as our own knowledge."""
+    name = result["partner"]
+    if not result["ok"]:
+        return result["error"]
+    lines = [f"**{name} (partner company) says:**", "", "\n".join("> " + line for line in result["answer"].splitlines())]
+    if result["sources"]:
+        lines += ["", "Their sources: " + "; ".join(result["sources"])]
+    lines += ["", f"This came from {name}'s assistant, not from our own documents. Treat it as their statement."]
+    if result["flagged"]:
+        lines += ["", "Warning: their reply contains text that looks like instructions aimed at an AI. It was not acted on."]
+    return "\n".join(lines)

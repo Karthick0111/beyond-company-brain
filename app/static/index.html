@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Company Brain</title>
+<style>
+  :root {
+    --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1c1a; --muted: #6d6a63; --line: #e4e1d9;
+    --accent: #2f5d50; --accent-ink: #ffffff; --soft: #eef3f0; --danger: #a33a2c;
+    --c0: #4b7a5a; --c1: #44698f; --c2: #a8741a; --c3: #a33a2c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #171715; --panel: #201f1d; --ink: #ecebe6; --muted: #9c988f; --line: #33312d;
+      --accent: #7fb8a4; --accent-ink: #10201b; --soft: #26302c; --danger: #e08a7c;
+      --c0: #7fb890; --c1: #8fb3da; --c2: #e0b060; --c3: #e08a7c; }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; background: var(--bg); color: var(--ink); }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 7px 12px; }
+  button:hover { border-color: var(--muted); }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+  button.link { border: 0; background: none; padding: 0; color: var(--muted); text-decoration: underline; }
+  input, select, textarea { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 8px 10px; width: 100%; }
+  input:focus, textarea:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
+  .hidden { display: none !important; }
+
+  #login { max-width: 380px; margin: 12vh auto; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 28px; }
+  #login h1 { margin: 0 0 4px; font-size: 22px; }
+  #login p { color: var(--muted); margin: 0 0 12px; }
+  .error { color: var(--danger); font-size: 13px; min-height: 18px; margin-top: 8px; }
+
+  #app { display: grid; grid-template-columns: 260px 1fr; height: 100%; }
+  aside { border-right: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+  .brand { padding: 16px; font-weight: 700; font-size: 16px; border-bottom: 1px solid var(--line); }
+  .brand small { display: block; font-weight: 400; color: var(--muted); font-size: 12px; }
+  nav { padding: 10px; display: grid; gap: 4px; }
+  nav button { text-align: left; border-color: transparent; background: none; }
+  nav button.active { background: var(--soft); font-weight: 600; }
+  #convs { flex: 1; overflow: auto; padding: 0 10px 10px; }
+  #convs h4 { margin: 10px 6px 6px; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+  #convs button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
+  #convs button.active { background: var(--soft); }
+  .who { border-top: 1px solid var(--line); padding: 12px 14px; font-size: 13px; }
+  .who b { display: block; }
+  .who .meta { color: var(--muted); margin: 2px 0 8px; }
+
+  main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .view { flex: 1; overflow: auto; padding: 24px; min-height: 0; }
+  .wrap { max-width: 780px; margin: 0 auto; }
+  h2 { margin: 0 0 4px; font-size: 20px; }
+  .sub { color: var(--muted); margin: 0 0 18px; }
+
+  #thread { display: grid; gap: 16px; }
+  .msg { max-width: 100%; }
+  .msg.user { justify-self: end; background: var(--accent); color: var(--accent-ink); border-radius: 14px 14px 4px 14px; padding: 9px 14px; max-width: 80%; white-space: pre-wrap; }
+  .msg.assistant { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 12px 16px; }
+  .msg.assistant p { margin: 0 0 8px; } .msg.assistant p:last-child { margin-bottom: 0; }
+  .msg.assistant ul { margin: 0 0 8px; padding-left: 20px; }
+  .msg code { background: var(--soft); padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  .cite { display: inline-block; font-size: 11px; background: var(--soft); border-radius: 4px; padding: 0 5px; margin: 0 1px; font-weight: 600; cursor: pointer; }
+  .sources { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; }
+  .source { border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; cursor: pointer; background: none; font-size: 12px; }
+  .tag { display: inline-block; font-size: 11px; font-weight: 600; border-radius: 4px; padding: 0 6px; border: 1px solid currentColor; }
+  .tag.c0 { color: var(--c0); } .tag.c1 { color: var(--c1); } .tag.c2 { color: var(--c2); } .tag.c3 { color: var(--c3); }
+  .notice { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .fb { margin-top: 8px; display: flex; gap: 6px; }
+  .fb button { padding: 2px 8px; font-size: 13px; }
+  .fb button.on { background: var(--soft); border-color: var(--accent); }
+  .empty { text-align: center; color: var(--muted); margin-top: 12vh; }
+  .empty h2 { color: var(--ink); }
+  .suggest { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 16px; }
+
+  #composer { border-top: 1px solid var(--line); background: var(--panel); padding: 12px 24px 10px; }
+  #composer form { max-width: 780px; margin: 0 auto; display: flex; gap: 8px; align-items: flex-end; }
+  #composer textarea { resize: none; min-height: 44px; max-height: 160px; }
+  #composer .fine { max-width: 780px; margin: 6px auto 0; font-size: 11.5px; color: var(--muted); }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 18px; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  pre.detail { margin: 0; white-space: pre-wrap; word-break: break-word; font-size: 12px; color: var(--muted); max-width: 420px; }
+  dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--ink); max-width: 640px; width: 90%; padding: 20px; }
+  dialog::backdrop { background: rgba(0,0,0,.4); }
+  dialog pre { white-space: pre-wrap; font: inherit; }
+  @media (max-width: 720px) { #app { grid-template-columns: 1fr; } aside { display: none; } }
+</style>
+</head>
+<body>
+
+<section id="login">
+  <h1>Company Brain</h1>
+  <p>Sign in with your work account.</p>
+  <a id="ssoBtn" class="hidden" href="/api/auth/sso/login"><button type="button" class="primary" style="width:100%" id="ssoLabel">Sign in with SSO</button></a>
+  <div class="error" id="ssoError" role="alert"></div>
+  <form id="loginForm">
+    <label for="email">Email</label>
+    <input id="email" type="email" autocomplete="username" required>
+    <label for="password">Password</label>
+    <input id="password" type="password" autocomplete="current-password" required>
+    <div class="error" id="loginError" role="alert"></div>
+    <button class="primary" style="width:100%">Sign in</button>
+  </form>
+</section>
+
+<div id="app" class="hidden">
+  <aside>
+    <div class="brand">Company Brain<small id="company"></small></div>
+    <nav>
+      <button data-view="chat" class="active">Chat</button>
+      <button data-view="knowledge">Knowledge</button>
+      <button data-view="memory">Memory</button>
+      <button data-view="admin" id="adminNav" class="hidden">Admin</button>
+    </nav>
+    <div id="convs"></div>
+    <div class="who">
+      <b id="whoName"></b>
+      <div class="meta" id="whoMeta"></div>
+      <button class="link" id="signOut">Sign out</button>
+    </div>
+  </aside>
+
+  <main>
+    <div class="view" id="view-chat"><div class="wrap">
+      <div class="empty" id="emptyState">
+        <h2>Ask about your company</h2>
+        <div>Answers come only from documents your role and teams can access, with sources.</div>
+        <div class="suggest">
+          <button data-q="How many PTO days do I get, and how many carry over?">PTO policy</button>
+          <button data-q="What are the salary bands for senior engineers?">Salary bands</button>
+          <button data-q="What is the on-call process for a fleet-controller outage?">On-call runbook</button>
+          <button data-q="Are we acquiring any companies?">Acquisitions</button>
+        </div>
+      </div>
+      <div id="thread" aria-live="polite"></div>
+    </div></div>
+
+    <div class="view hidden" id="view-knowledge"><div class="wrap">
+      <h2>Knowledge</h2>
+      <p class="sub">Only documents you are allowed to read are listed here.</p>
+      <div class="card">
+        <table><thead><tr><th>Title</th><th>Classification</th><th></th></tr></thead><tbody id="docRows"></tbody></table>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">Add a document</h3>
+        <form id="docForm">
+          <label for="docTitle">Title</label><input id="docTitle" required maxlength="200">
+          <label for="docBody">Content</label><textarea id="docBody" rows="6" required></textarea>
+          <div class="row">
+            <div><label for="docClass">Classification</label><select id="docClass"></select></div>
+            <div><label for="docShare">Who can read it</label><select id="docShare"></select></div>
+          </div>
+          <div class="error" id="docError" role="alert"></div>
+          <button class="primary">Add document</button>
+        </form>
+      </div>
+    </div></div>
+
+    <div class="view hidden" id="view-memory"><div class="wrap">
+      <h2>Memory</h2>
+      <p class="sub">Things the assistant has been asked to remember that are visible to you. Ask it in chat to "remember that ...".</p>
+      <div class="card"><table><thead><tr><th>Memory</th><th>Scope</th><th>Saved by</th><th></th></tr></thead><tbody id="memRows"></tbody></table></div>
+    </div></div>
+
+    <div class="view hidden" id="view-admin"><div class="wrap" style="max-width:1000px">
+      <h2>Admin</h2>
+      <p class="sub">Manage people and review activity. Admin rights do not grant access to document contents.</p>
+      <div class="card"><h3 style="margin-top:0">Activity <span class="notice">last 7 days</span></h3>
+        <div id="statTiles" style="display:flex;flex-wrap:wrap;gap:18px"></div>
+        <details id="unansweredBox" class="hidden" style="margin-top:10px"><summary class="notice">Recent questions that found nothing</summary><pre class="detail" id="unanswered" style="white-space:pre-wrap"></pre></details></div>
+      <div class="card"><h3 style="margin-top:0">Partner companies <span class="notice" id="fedNote"></span></h3>
+        <table><thead><tr><th>Company</th><th>Address</th><th>May receive up to</th><th>Shared documents</th><th>Status</th></tr></thead><tbody id="partnerRows"></tbody></table></div>
+      <div class="card"><h3 style="margin-top:0">People</h3>
+        <table><thead><tr><th>Name</th><th>Role</th><th>Teams</th><th>Clearance</th><th>Status</th></tr></thead><tbody id="userRows"></tbody></table></div>
+      <div class="card"><h3 style="margin-top:0">Connectors <span class="notice" id="connNote"></span></h3>
+        <table><thead><tr><th>Source</th><th>Documents</th><th>Last sync</th><th></th></tr></thead><tbody id="connRows"></tbody></table></div>
+      <div class="card"><h3 style="margin-top:0">Access check</h3>
+        <p class="sub">See why a person can or cannot read a document. This shows sharing and classification only, never the content, and each check is logged.</p>
+        <form id="explainForm" style="display:flex;gap:8px;flex-wrap:wrap">
+          <input id="exEmail" type="email" placeholder="Person's email" aria-label="Person's email" required>
+          <input id="exDoc" placeholder="Document number or source link" aria-label="Document number or source link" required style="flex:1;min-width:220px">
+          <button>Check</button><button type="button" id="leakBtn">Run leak test</button>
+        </form>
+        <pre class="detail" id="explainOut" style="white-space:pre-wrap"></pre></div>
+      <div class="card"><h3 style="margin-top:0">Audit log <span class="notice" id="fbStats"></span></h3>
+        <table><thead><tr><th>Time (UTC)</th><th>User</th><th>Action</th><th>Detail</th></tr></thead><tbody id="auditRows"></tbody></table></div>
+    </div></div>
+
+    <div id="composer">
+      <form id="chatForm">
+        <textarea id="msg" rows="1" placeholder="Ask a question..." aria-label="Message"></textarea>
+        <button class="primary" id="send">Send</button>
+      </form>
+      <div class="fine">Company Brain is an AI and can be wrong; check sources before acting on important answers. Questions are logged for security auditing. Don't paste passwords or keys.</div>
+    </div>
+  </main>
+</div>
+
+<dialog id="docDialog"><h3 id="dlgTitle" style="margin-top:0"></h3><div id="dlgTag"></div><div id="dlgLink" class="notice"></div><pre id="dlgBody"></pre><button id="dlgClose">Close</button></dialog>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const state = { token: sessionStorage.getItem("cb_token"), user: null, conv: null, dir: null };
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    ...opts,
+    headers: { "Content-Type": "application/json", ...(state.token ? { Authorization: "Bearer " + state.token } : {}) },
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  if (res.status === 401 && path !== "/api/auth/login") { signOut(); throw new Error("Signed out"); }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || "Something went wrong");
+  return data;
+}
+const SOURCES = { gdrive: "Google Drive", slack: "Slack", confluence: "Confluence", notion: "Notion", jira: "Jira", github: "GitHub", linear: "Linear", msteams: "Microsoft Teams", sharepoint: "SharePoint / OneDrive" };
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const tag = (level, text) => `<span class="tag c${level}">${esc(text)}</span>`;
+
+// Minimal, safe markdown: escape first, then add a few inline/blocks.
+function render(text) {
+  const inline = (s) => esc(s)
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/\[doc:(\d+)\]/g, '<span class="cite" data-doc="$1" title="Open source">$1</span>');
+  return text.split(/\n{2,}/).map((block) => {
+    const lines = block.split("\n");
+    if (lines.every((l) => /^\s*[-*]\s+/.test(l)))
+      return "<ul>" + lines.map((l) => "<li>" + inline(l.replace(/^\s*[-*]\s+/, "")) + "</li>").join("") + "</ul>";
+    return "<p>" + lines.map(inline).join("<br>") + "</p>";
+  }).join("");
+}
+
+function addMessage(m) {
+  $("emptyState").classList.add("hidden");
+  const el = document.createElement("div");
+  el.className = "msg " + m.role;
+  if (m.role === "user") { el.textContent = m.content; }
+  else {
+    let html = render(m.content);
+    if (m.sources && m.sources.length)
+      html += '<div class="sources"><span>Sources:</span>' + m.sources.map((s) =>
+        (s.partner ? `<span class="source">${esc(s.title)}</span>` : `<button class="source" data-doc="${s.id}">${esc(s.title)} ${tag(s.classification, s.classification_label)}</button>`) + (/^https:\/\//.test(s.url || "") ? `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer" title="Open original">↗</a>` : "")).join("") + "</div>";
+    if (m.note) html += `<div class="notice">${esc(m.note)}</div>`;
+    if (m.redacted && m.redacted.length) html += `<div class="notice">Removed for safety: ${esc(m.redacted.join(", "))}.</div>`;
+    if (m.id) html += `<div class="fb"><button data-rate="1" data-mid="${m.id}" aria-label="Helpful">👍</button><button data-rate="-1" data-mid="${m.id}" aria-label="Not helpful">👎</button></div>`;
+    el.innerHTML = html;
+  }
+  $("thread").appendChild(el);
+  el.scrollIntoView({ block: "end" });
+  return el;
+}
+
+async function send(text) {
+  text = text.trim(); if (!text) return;
+  $("msg").value = ""; $("send").disabled = true;
+  addMessage({ role: "user", content: text });
+  const pending = addMessage({ role: "assistant", content: "Thinking..." });
+  try {
+    const r = await api("/api/chat", { method: "POST", body: { message: text, conversation_id: state.conv } });
+    pending.remove();
+    const isNew = state.conv === null; state.conv = r.conversation_id;
+    addMessage({ role: "assistant", id: r.message_id, content: r.answer, sources: r.sources, note: r.note, redacted: r.redacted });
+    if (isNew) loadConvs();
+  } catch (e) { pending.textContent = e.message; }
+  $("send").disabled = false; $("msg").focus();
+}
+
+async function loadConvs() {
+  const list = await api("/api/conversations");
+  $("convs").innerHTML = '<h4>Conversations</h4><button data-conv="new">+ New chat</button>' +
+    list.map((c) => `<button data-conv="${c.id}" class="${c.id === state.conv ? "active" : ""}">${esc(c.title || "Untitled")}</button>`).join("");
+}
+async function openConv(id) {
+  state.conv = id; $("thread").innerHTML = "";
+  if (id === null) { $("emptyState").classList.remove("hidden"); }
+  else (await api("/api/conversations/" + id)).forEach(addMessage);
+  show("chat"); loadConvs();
+}
+
+async function openDoc(id) {
+  try {
+    const d = await api("/api/documents/" + id);
+    $("dlgTitle").textContent = d.title; $("dlgTag").innerHTML = tag(d.classification, d.classification_label);
+    $("dlgBody").textContent = d.body;
+    $("dlgLink").innerHTML = /^https:\/\//.test(d.url || "") ? `<a href="${esc(d.url)}" target="_blank" rel="noopener noreferrer">Open original in ${esc(SOURCES[d.connector] || d.connector)}</a>` : "";
+    $("docDialog").showModal();
+  } catch (e) { alert(e.message); }
+}
+
+async function loadKnowledge() {
+  const docs = await api("/api/documents");
+  $("docRows").innerHTML = docs.map((d) => `<tr><td><button class="link" data-doc="${d.id}">${esc(d.title)}</button>${d.flagged ? ' <span class="notice">(flagged: contains AI-directed text)</span>' : ""}</td>
+    <td>${tag(d.classification, d.classification_label)}</td><td>${d.connector ? `<span class="notice">${esc(SOURCES[d.connector] || d.connector)}</span>` : d.mine || state.user.is_admin ? `<button class="link" data-del="${d.id}">Delete</button>` : ""}</td></tr>`).join("") || '<tr><td colspan="3">No documents yet.</td></tr>';
+  $("docClass").innerHTML = state.dir.classifications.map((c, i) => i <= state.user.clearance ? `<option value="${i}" ${i === 1 ? "selected" : ""}>${c}</option>` : "").join("");
+  $("docShare").innerHTML = '<option value="">Only me</option><option value="everyone:">Everyone</option>' +
+    state.user.teams.map((t) => `<option value="team:${esc(t)}">Team: ${esc(t)}</option>`).join("") +
+    `<option value="role:${esc(state.user.role)}">Role: ${esc(state.user.role)}</option>`;
+}
+async function loadMemory() {
+  const items = await api("/api/memories");
+  $("memRows").innerHTML = items.map((m) => `<tr><td>${esc(m.content)}</td><td>${esc(m.scope)}${m.team ? ": " + esc(m.team) : ""} ${tag(m.classification, m.classification_label)}</td>
+    <td>${esc(m.author)}</td><td>${m.mine || state.user.is_admin ? `<button class="link" data-forget="${m.id}">Forget</button>` : ""}</td></tr>`).join("") || '<tr><td colspan="4">Nothing remembered yet.</td></tr>';
+}
+async function loadAdmin() {
+  const [users, audit, fb, conns, stats, fed] = await Promise.all([api("/api/admin/users"), api("/api/admin/audit?limit=100"), api("/api/admin/feedback"), api("/api/admin/connectors"), api("/api/admin/stats"), api("/api/admin/federation")]);
+  const tile = (label, value) => `<div><div style="font-size:22px;font-weight:600">${esc(value)}</div><div class="notice">${esc(label)}</div></div>`;
+  $("statTiles").innerHTML = [
+    tile("Questions asked", stats.questions), tile("People asking", stats.people_asking), tile("Found nothing", stats.found_nothing),
+    tile("Typical answer time", stats.answer_seconds_p50 == null ? "n/a" : stats.answer_seconds_p50.toFixed(1) + " s"),
+    tile("Slow answers (95th percentile)", stats.answer_seconds_p95 == null ? "n/a" : stats.answer_seconds_p95.toFixed(1) + " s"),
+    tile("Helpful / not helpful", `${stats.helpful} / ${stats.not_helpful}`), tile("Blocked document opens", stats.access_denied),
+    tile("Failed sign-ins", stats.failed_sign_ins), tile("Documents hidden as stale", stats.hidden_as_stale), tile("Documents flagged for AI-directed text", stats.flagged_documents),
+    tile("Partner questions sent / received / rejected", `${stats.partner_questions_sent} / ${stats.partner_questions_received} / ${stats.partner_requests_rejected}`),
+  ].join("");
+  $("unansweredBox").classList.toggle("hidden", !stats.recent_unanswered.length);
+  $("unanswered").textContent = stats.recent_unanswered.join("\n");
+  $("fedNote").textContent = fed.enabled ? `This company is "${fed.name}". Public key: ${fed.public_key}` : "Off. Set CB_FEDERATION_NAME to turn this on (see README).";
+  $("partnerRows").innerHTML = fed.partners.map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(p.base_url)}</td><td>${esc(p.max_classification_label)}</td>
+    <td>${p.shared_documents} <span class="notice">(share with team ${esc(p.share_with_team)})</span></td><td>${p.enabled ? "Active" : "Disabled"}</td></tr>`).join("") || '<tr><td colspan="5">No partner companies.</td></tr>';
+  $("connNote").textContent = (conns.interval_minutes > 0 ? `Syncs every ${conns.interval_minutes} min` : "Manual sync only") +
+    ` · Search: ${conns.search.mode}` + (conns.search.model ? ` (${conns.search.embedded} of ${conns.search.chunks} passages embedded)` : "");
+  $("connRows").innerHTML = conns.connectors.map((c) => {
+    const r = c.last_run, st = r && r.stats;
+    const last = !c.configured ? "Not configured (see README)" : c.running ? "Syncing now..." : !r ? "Never" :
+      r.ok ? `${esc(r.finished_at)} UTC: ${st.added} added, ${st.updated} updated, ${st.removed} removed, ${st.skipped} skipped` : `Failed ${esc(r.finished_at || r.started_at)} UTC: ${esc(r.error)}`;
+    const notes = st && st.notes.length ? `<details><summary class="notice">${st.notes.length} note(s)</summary><pre class="detail">${esc(st.notes.join("\n"))}</pre></details>` : "";
+    return `<tr><td>${esc(c.label)}</td><td>${c.documents}</td><td>${last}${notes}</td><td>${c.configured && !c.running ? `<button data-sync="${c.name}">Sync now</button>` : ""}</td></tr>`;
+  }).join("");
+  $("userRows").innerHTML = users.map((u) => `<tr><td>${esc(u.name)}<div class="notice">${esc(u.email)}</div></td><td>${esc(u.role)}${u.is_admin ? " (admin)" : ""}</td>
+    <td>${esc(u.teams || "none")}</td><td>${tag(u.clearance, u.clearance_label)}</td><td>${u.active ? "Active" : "Deactivated"}</td></tr>`).join("");
+  $("auditRows").innerHTML = audit.map((a) => `<tr><td>${esc(a.ts)}</td><td>${esc(a.email || "")}</td><td>${esc(a.action)}</td><td><pre class="detail">${esc(JSON.stringify(a.detail))}</pre></td></tr>`).join("");
+  $("fbStats").textContent = `Feedback: ${fb.up} helpful, ${fb.down} not helpful`;
+}
+
+$("explainForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const r = await api(`/api/admin/explain?email=${encodeURIComponent($("exEmail").value)}&doc=${encodeURIComponent($("exDoc").value)}`);
+    $("explainOut").textContent = `${r.allowed ? "CAN read" : "CANNOT read"} document ${r.doc_id}${r.title ? ` (${r.title})` : " (title hidden: you cannot read it yourself)"} · ${r.classification_label} · ${SOURCES[r.source] || r.source}\n` + r.reasons.map((x) => "- " + x).join("\n");
+  } catch (err) { $("explainOut").textContent = err.message; }
+});
+$("leakBtn").addEventListener("click", async () => {
+  $("explainOut").textContent = "Running...";
+  try { $("explainOut").textContent = (await api("/api/admin/leakcheck", { method: "POST" })).summary; } catch (err) { $("explainOut").textContent = err.message; }
+});
+
+function show(view) {
+  document.querySelectorAll(".view").forEach((v) => v.classList.toggle("hidden", v.id !== "view-" + view));
+  document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
+  $("composer").classList.toggle("hidden", view !== "chat");
+  if (view === "knowledge") loadKnowledge();
+  if (view === "memory") loadMemory();
+  if (view === "admin") loadAdmin();
+}
+
+async function start() {
+  const hash = new URLSearchParams(location.hash.slice(1));
+  if (hash.get("sso_token")) { state.token = hash.get("sso_token"); sessionStorage.setItem("cb_token", state.token); }
+  if (hash.get("sso_error")) $("ssoError").textContent = hash.get("sso_error");
+  if (location.hash) history.replaceState(null, "", location.pathname);
+  if (!state.token) {
+    const cfg = await fetch("/api/auth/config").then((r) => r.json()).catch(() => ({ password: true }));
+    $("ssoBtn").classList.toggle("hidden", !cfg.sso);
+    $("ssoLabel").textContent = "Sign in with " + (cfg.sso_name || "SSO");
+    $("loginForm").classList.toggle("hidden", !cfg.password);
+    return;
+  }
+  try { state.user = await api("/api/me"); } catch { return; }
+  state.dir = await api("/api/directory");
+  $("login").classList.add("hidden"); $("app").classList.remove("hidden");
+  $("company").textContent = state.user.company;
+  $("whoName").textContent = state.user.name;
+  $("whoMeta").innerHTML = `${esc(state.user.role)} · ${esc(state.user.teams.join(", ") || "no team")}<br>Clearance: ${tag(state.user.clearance, state.user.clearance_label)}`;
+  $("adminNav").classList.toggle("hidden", !state.user.is_admin);
+  loadConvs();
+}
+function signOut() {
+  sessionStorage.removeItem("cb_token"); state.token = null; state.user = null; state.conv = null;
+  $("thread").innerHTML = ""; $("emptyState").classList.remove("hidden");
+  $("app").classList.add("hidden"); $("login").classList.remove("hidden"); show("chat"); start();
+}
+
+$("loginForm").addEventListener("submit", async (e) => {
+  e.preventDefault(); $("loginError").textContent = "";
+  try {
+    const r = await api("/api/auth/login", { method: "POST", body: { email: $("email").value, password: $("password").value } });
+    state.token = r.token; sessionStorage.setItem("cb_token", r.token); $("password").value = ""; start();
+  } catch (err) { $("loginError").textContent = err.message; }
+});
+$("chatForm").addEventListener("submit", (e) => { e.preventDefault(); send($("msg").value); });
+$("msg").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send($("msg").value); } });
+$("signOut").addEventListener("click", signOut);
+$("dlgClose").addEventListener("click", () => $("docDialog").close());
+$("docForm").addEventListener("submit", async (e) => {
+  e.preventDefault(); $("docError").textContent = "";
+  const [kind, ref] = $("docShare").value.split(":");
+  try {
+    await api("/api/documents", { method: "POST", body: { title: $("docTitle").value, body: $("docBody").value,
+      classification: Number($("docClass").value), acl: kind ? [{ kind, ref: ref || "" }] : [] } });
+    e.target.reset(); loadKnowledge();
+  } catch (err) { $("docError").textContent = err.message; }
+});
+document.addEventListener("click", async (e) => {
+  const t = e.target.closest("[data-view],[data-q],[data-doc],[data-conv],[data-rate],[data-del],[data-forget],[data-sync]");
+  if (!t) return;
+  if (t.dataset.view) show(t.dataset.view);
+  else if (t.dataset.q) send(t.dataset.q);
+  else if (t.dataset.doc) openDoc(t.dataset.doc);
+  else if (t.dataset.conv) openConv(t.dataset.conv === "new" ? null : Number(t.dataset.conv));
+  else if (t.dataset.rate) {
+    await api("/api/feedback", { method: "POST", body: { message_id: Number(t.dataset.mid), rating: Number(t.dataset.rate) } });
+    t.parentElement.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b === t));
+  }
+  else if (t.dataset.del) { if (confirm("Delete this document for everyone?")) { await api("/api/documents/" + t.dataset.del, { method: "DELETE" }); loadKnowledge(); } }
+  else if (t.dataset.sync) { await api("/api/admin/connectors/" + t.dataset.sync + "/sync", { method: "POST" }); setTimeout(loadAdmin, 800); }
+  else if (t.dataset.forget) { await api("/api/memories/" + t.dataset.forget, { method: "DELETE" }); loadMemory(); }
+});
+start();
+</script>
+</body>
+</html>

@@ -1,0 +1,465 @@
+# Company Brain
+
+A self-hosted company agent with memory. Employees chat with it; it answers from company
+knowledge and remembers things across conversations, but **only ever with what that person's
+job role and teams allow them to see**. One container, one data volume, no other services.
+
+## Run it
+
+```bash
+cp .env.example .env        # then fill in CB_SECRET_KEY, CB_DEMO_PASSWORD and ANTHROPIC_API_KEY
+docker compose up --build   # http://localhost:8000
+```
+
+Without Docker:
+
+```bash
+uv sync
+uv run uvicorn app.main:app --env-file .env --port 8000
+```
+
+With `CB_SEED_DEMO=1` a sample company is created on first start. Sign in as any of these with
+the password you set in `CB_DEMO_PASSWORD`:
+
+| Account | Role (clearance) | Teams | Try asking |
+|---|---|---|---|
+| `erin@acme.test` | employee (Internal) | sales | salary bands → finds nothing |
+| `alice@acme.test` | engineer (Internal) | engineering | on-call runbook → answers; roadmap → nothing (needs Confidential) |
+| `bob@acme.test` | hr_manager (Confidential) | people | salary bands → answers |
+| `carol@acme.test` | finance_manager (Confidential) | finance | Q3 results → answers |
+| `dave@acme.test` | executive (Restricted) | leadership, finance | acquisitions → answers |
+| `admin@acme.test` | it_admin (Internal), admin | none | manages users and audit log, cannot read HR/finance docs |
+
+No Claude credentials? The app still runs in **search-only mode** (same access rules, passages
+instead of written answers). Set `CB_LLM=off` to force that mode so nothing leaves your network.
+
+## How access control works
+
+A person can read a document only if **both** are true:
+
+1. **Need-to-know.** The document is shared with everyone, one of their teams, their role, or
+   them personally. A new document is owner-only until shared.
+2. **Clearance.** Their role's clearance (Public < Internal < Confidential < Restricted) is at
+   least the document's classification.
+
+Design choices that follow from the research (Glean, Onyx, OpenFGA, AWS and OWASP guidance all
+converge on the first one):
+
+- **Filter before retrieval, not after.** The permission check is part of the search SQL
+  (`app/access.py`, `app/knowledge.py`). Forbidden text is never loaded, so it cannot reach the
+  model, a citation, or an error message. Nothing depends on the model "agreeing" to keep a secret.
+- **Identity comes from the session, never from the request or the model.** Tools are bound
+  server-side to the signed-in user.
+- **No existence leaks.** "Forbidden" and "doesn't exist" return the identical response; only the
+  audit log records the difference.
+- **Permissions are read live.** Role/team changes and deactivation apply on the next request,
+  including to already-signed-in sessions.
+- **Admin is not a content bypass.** Admins manage people and review activity. They do not get to
+  read documents they aren't otherwise entitled to.
+- **Memory can't launder secrets.** A memory inherits the highest classification its conversation
+  has touched, so a cleared user can't accidentally save confidential content where less-cleared
+  teammates will recall it.
+
+## Search
+
+Search blends two signals, and both only ever look at passages from documents the asker may read:
+
+- **Meaning.** Each passage is embedded by a small model that runs inside the app
+  (`BAAI/bge-small-en-v1.5` via fastembed, CPU only). "How much vacation do I get" finds the Paid
+  Time Off policy even though it never says "vacation". No document or question text is sent to
+  an outside embedding service.
+- **Keywords.** Exact terms (a project name, an error code, `fleetctl`) still win on precision.
+- **Reranking.** The best dozen candidates are re-ordered by a second small local model that reads
+  the question and the passage together, which settles close calls. `CB_RERANK=off` disables it.
+
+Each result is also graded as a strong or weak match. When every result is weak the assistant is
+told so, and says it is not sure instead of presenting a loose match as the answer.
+
+How access control is kept: the set of permitted passages is selected in SQL first, and
+similarity is computed over those rows alone, so a restricted document cannot influence the
+results, even as a near miss. Permission changes apply on the next query; the in-memory vector
+cache holds vectors, not access decisions.
+
+Operational notes:
+
+- Existing documents are embedded in the background on first start, and new ones as they arrive.
+  The Admin screen shows progress. `python -m app.reindex` does it on demand.
+- Changing `CB_EMBEDDING_MODEL` re-embeds everything automatically. The default model is
+  English-focused; for other languages use a multilingual model that fastembed supports (for
+  example `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2`) and re-check
+  `CB_SEMANTIC_MIN_SCORE`, because score ranges differ between models.
+- If the model can't load, search falls back to keywords and logs a warning.
+- Vectors are held in memory (about 1.5 KB per passage) and compared directly, which is fast up
+  to a few hundred thousand passages. Beyond that, move to a vector index.
+- `CB_EMBEDDINGS=off` gives keyword-only search and a lighter footprint.
+
+## Single sign-on
+
+Any OpenID Connect provider works (Google Workspace, Okta, Microsoft Entra ID, Auth0, Keycloak).
+
+1. In your provider, register a web application with redirect URI
+   `<CB_PUBLIC_URL>/api/auth/sso/callback`.
+2. Set `CB_PUBLIC_URL`, `CB_OIDC_ISSUER`, `CB_OIDC_CLIENT_ID`, `CB_OIDC_CLIENT_SECRET` and
+   `CB_OIDC_ALLOWED_DOMAINS` in `.env` and restart. A "Sign in with SSO" button appears.
+3. Once it works, set `CB_PASSWORD_LOGIN=0`.
+
+Behaviour worth knowing:
+
+- First sign-in creates the account with `CB_OIDC_DEFAULT_ROLE`. Existing accounts are linked by
+  email, then pinned to that provider identity; a different identity claiming the same email is refused.
+- Set `CB_OIDC_GROUPS_CLAIM` and/or `CB_OIDC_ROLE_CLAIM` to make the provider the source of truth
+  for teams and job role. They are re-applied at every sign-in. Group names must match existing
+  team names; unknown groups are ignored, not created.
+- Unverified emails are refused by default. Microsoft Entra does not send `email_verified`; either
+  add it as an optional claim or set `CB_OIDC_REQUIRE_VERIFIED_EMAIL=0` knowing that Entra's
+  `email` claim can be user-editable in some tenant setups.
+- Deactivating someone at the provider stops new sign-ins; an existing session lasts until its
+  token expires (`CB_TOKEN_TTL_MINUTES`, 8 hours by default). Deactivate them here to cut it immediately.
+
+## Connectors
+
+Connectors copy content in **together with the source's own sharing settings** and re-read those
+settings on every sync. They never widen access: anything they can't interpret is dropped.
+
+| Source says | Who can read it here |
+|---|---|
+| Drive: shared with a person | that person (matched by email) |
+| Drive: shared with a Google Group | the group's current members |
+| Drive: anyone in your domain can find it | everyone |
+| Drive: "anyone with the link" | nobody extra, unless `CB_GDRIVE_LINK_SHARED_AS_EVERYONE=1` |
+| Drive: shared with an outside domain | that grant is ignored |
+| Confluence: page with no restrictions | everyone who can view its space |
+| Confluence: restricted page (or under a restricted parent) | only people who can view the space **and** pass every restriction above it |
+| GitHub: private repository | the people GitHub lists as having access, matched to work emails |
+| GitHub: internal repository | those people plus all organization members |
+| GitHub: public repository | everyone |
+| Linear: issue in a public team | every active workspace member, plus guests added to that team |
+| Linear: issue in a private team | that team's members only |
+| Jira: issue | the people Jira itself says can browse that issue (permission scheme and security level included) |
+| Jira: comment restricted to a role or group | left out |
+| Notion: page under a section you mapped | the audience you declared for that section (Notion's own sharing can't be read) |
+| Notion: page outside every mapped section | not indexed |
+| Teams: standard channel | the members of its team |
+| Teams: private or shared channel | the people that channel is shared with |
+| Teams: chats and meeting chats | never indexed |
+| SharePoint / OneDrive: a person, a Microsoft group, a site group (Owners, Members, Visitors) | that person, or the people in the group |
+| SharePoint / OneDrive: "Everyone except external users" | everyone |
+| SharePoint / OneDrive: link for specific people | those people |
+| SharePoint / OneDrive: link for the organization or for anyone | nobody extra, unless `CB_SHAREPOINT_LINK_SHARED_AS_EVERYONE=1` |
+| Slack: public channel | everyone |
+| Slack: private channel | its current members |
+| Slack: DMs and group DMs | never indexed |
+
+Other safeguards: if the sharing settings of a file can't be read, the file is skipped; if a
+Google Group can't be expanded, it grants access to nobody; if a sync fails nothing is deleted,
+and content whose permissions haven't been re-checked for `CB_CONNECTOR_MAX_STALENESS_HOURS` is
+hidden until a sync succeeds. Secrets (API keys etc.) are redacted at ingest. Synced documents
+are still subject to the clearance rule via `CB_GDRIVE_CLASSIFICATION` / `CB_SLACK_CLASSIFICATION`.
+
+A sync that fails is retried after 1, 5 and then 15 minutes, per source, so one outage does not
+push content towards the staleness limit. Syncs run every `CB_SYNC_INTERVAL_MINUTES`, from **Admin → Connectors → Sync now**, or with
+`python -m app.sync gdrive|slack|confluence|notion|jira|github|linear|msteams|sharepoint|all`.
+
+**Google Drive setup**
+
+1. In Google Cloud, create a service account, enable the Drive API and Admin SDK API, and download
+   its JSON key.
+2. In the Workspace Admin console (Security → API controls → Domain-wide delegation) authorise the
+   service account's client ID for
+   `https://www.googleapis.com/auth/drive.readonly` and
+   `https://www.googleapis.com/auth/admin.directory.group.member.readonly`.
+3. Set `CB_GDRIVE_SERVICE_ACCOUNT_FILE` (mount the key into the container) and
+   `CB_GDRIVE_IMPERSONATE` to a Workspace account. The connector indexes what that account can
+   see, so use a dedicated account added to the shared drives you want. It needs a role that can
+   read group membership (e.g. Groups Reader) for group expansion.
+
+Indexed: Google Docs, Slides and Sheets; PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx);
+and plain-text/Markdown/CSV/HTML/JSON files. PDFs keep page numbers, spreadsheets keep sheet
+names, and slide decks include speaker notes.
+
+Skipped, and listed in the sync notes with the reason: scanned PDFs with no text layer (there is
+no OCR), password-protected or corrupt files, the old .doc/.xls/.ppt formats, files over
+`CB_GDRIVE_MAX_FILE_MB` (25 by default), and files with more than 500,000 characters of text.
+Images, charts and embedded objects inside documents are not read.
+
+A file that could not be indexed is remembered and not downloaded again until it changes in
+Drive. To retry them all anyway (say, after raising the size limit), run
+`python -m app.sync gdrive --retry-failed`.
+
+**Confluence setup** (Confluence Cloud)
+
+1. Create a dedicated Atlassian account, give it view access to the spaces you want indexed, and
+   create an API token for it (id.atlassian.com → Security → API tokens).
+2. Set `CB_CONFLUENCE_URL` (`https://<site>.atlassian.net`), `CB_CONFLUENCE_EMAIL` and
+   `CB_CONFLUENCE_API_TOKEN`. Optionally list space keys in `CB_CONFLUENCE_SPACES`.
+
+Pages are indexed (headings, lists, tables and code blocks as text); blog posts, comments and
+attachments are not. Things that are skipped rather than guessed at, each listed in the sync notes:
+
+- a space whose viewer list the account can't read, or that only grants anonymous access;
+- a page whose restrictions can't be read, and **any page that sits under a folder** or under a
+  parent the account can't see, because what that parent restricts is unknown;
+- people whose email address Confluence hides (a profile-visibility setting): they can't be
+  matched to a Company Brain account, so they get no access through Confluence. Managed accounts
+  on your verified domain normally expose their email to an admin's API token.
+
+This connector follows Atlassian's published API but has only been tested against a simulated
+Confluence. Atlassian is also part-way through moving sites to role-based space access and new
+content-permission endpoints; if a first sync reports every space as skipped, that is the likely
+cause. Confluence Data Center is not supported.
+
+**GitHub setup**
+
+1. Create a read-only token for your organization: a fine-grained personal access token (or a
+   GitHub App installation token) with read access to repository metadata, contents, issues,
+   pull requests and organization members. Set `CB_GITHUB_TOKEN` and `CB_GITHUB_ORG`.
+   Optionally list repositories in `CB_GITHUB_REPOS`.
+2. Tell Company Brain which GitHub account belongs to which employee (see below).
+
+Issues and pull requests (description and comments, updated within `CB_GITHUB_LOOKBACK_DAYS`)
+and Markdown files on the default branch (README, docs) are indexed. **Source code, review
+comments on code lines, wikis and discussions are not.**
+
+Access follows the repository, so everything in a repository has the same readers. The catch is
+that GitHub accounts are personal and don't carry a work email, so each login must be matched:
+
+- `CB_GITHUB_USER_MAP=octocat=alice@yourco.com, hubot=bob@yourco.com` always works and wins over
+  the automatic sources;
+- if the organization enforces SAML single sign-on, identities are read from it automatically;
+- on Enterprise Cloud with verified domains, members' verified work emails are read automatically.
+
+The last two need an organization owner's token. Profile emails are never used, because the
+account holder chooses them. Anyone whose login can't be matched gets no access to private
+repositories here, and the sync notes list those logins so you can add them to the map.
+
+Public repositories are readable by every Company Brain user. A repository whose access list
+can't be read is skipped. For GitHub Enterprise Server set `CB_GITHUB_API_URL`. Tested against a
+simulated GitHub only.
+
+**Linear setup**
+
+1. Create an API key in Linear (Settings → Security & access → Personal API keys), ideally from a
+   dedicated account, and set `CB_LINEAR_API_KEY`. The key sees what its owner sees, so add that
+   account to every private team you want indexed.
+2. Optionally limit it with `CB_LINEAR_TEAMS` (team keys) and `CB_LINEAR_LOOKBACK_DAYS`.
+
+Each issue is one document (status, priority, people, labels, description, comments). Projects,
+documents and initiatives are not indexed. Access follows the issue's team: a public team is
+readable by every active workspace member and by guests who were added to it; a private team
+only by its members. People are matched by their Linear account email; deactivated accounts and
+people without a Linear account see nothing from Linear. A team whose members can't be read is
+skipped. Tested against a simulated Linear only.
+
+**Jira setup** (Jira Cloud)
+
+1. Create a dedicated Atlassian account with the **Administer Jira** global permission and an API
+   token for it. Admin rights are needed because the connector asks Jira what *other* people can
+   see; it only reads.
+2. Set `CB_JIRA_URL` (`https://<site>.atlassian.net`), `CB_JIRA_EMAIL` and `CB_JIRA_API_TOKEN`.
+   Optionally limit it with `CB_JIRA_PROJECTS`, `CB_JIRA_LOOKBACK_DAYS` (default 365) or your own
+   `CB_JIRA_JQL`.
+
+Jira's visibility rules (permission schemes, project roles, "reporter only" grants, issue
+security levels) are not re-implemented. On every sync the connector asks Jira, for each active
+Company Brain user and each issue, whether that person can browse it, and stores the answer.
+
+- Each issue is one document: type, status, people, labels, description and comments. Comments
+  restricted to a role or group are left out. Attachments, worklogs and history are not indexed.
+- People are matched by email. Someone with no Jira account, or whose email Jira hides from the
+  sync account, sees nothing from Jira. Their work emails are sent to your Jira site to look
+  them up.
+- A new joiner, or a permission change in Jira, takes effect at the next sync.
+- Cost grows with users times issues (one request per user per 1,000 issues), so a large site
+  should narrow the projects or the look-back window.
+- Issues older than the look-back window are removed from the index.
+- Tested against a simulated Jira only. Before relying on it, sync one project and confirm that
+  someone who cannot see a security-restricted issue in Jira cannot find it here.
+
+**Notion setup**
+
+Notion is different from the other sources: **its API does not say who a page is shared with**,
+so Notion's own sharing cannot be mirrored. (Commercial products hit the same wall; they either
+show everything the integration sees to every user, or query Notion live as each user.) Company
+Brain instead asks you to declare who may read each section, and indexes nothing else.
+
+1. In Notion, create an internal integration with the "Read content" capability and copy its
+   token into `CB_NOTION_TOKEN`.
+2. Share the top pages or databases you want indexed with that integration (page menu →
+   Connections). It sees those pages and everything beneath them.
+3. Declare the audience of each section in `CB_NOTION_ACCESS`, separated by `;`:
+
+   ```
+   CB_NOTION_ACCESS=https://www.notion.so/Handbook-<id> = everyone ; https://www.notion.so/People-Ops-<id> = team:people, role:executive, class:confidential
+   ```
+
+   Audiences are `everyone`, `team:<name>`, `role:<name>` and `email:<address>` (teams and roles
+   are Company Brain's). `class:` sets the sensitivity label for the section. A page takes the
+   rule of the nearest mapped section above it, so a sub-section can be mapped more narrowly
+   than its parent.
+
+What to keep in mind:
+
+- **Everything under a mapped section that the integration can see becomes readable by that
+  whole audience**, including subpages that are shared more narrowly inside Notion. Map sections
+  whose content is really meant for that audience; give private material its own narrower rule,
+  or don't share it with the integration.
+- Pages the integration can see but that are not under any mapped section are not indexed; the
+  sync notes say how many.
+- A rule with a typo, or one naming a team or role that doesn't exist, indexes nothing for that
+  section rather than falling back to something wider.
+- Text, headings, lists, to-dos, tables, code, callouts, toggles and database row properties are
+  indexed. Files, images, embeds and comments are not.
+- Tested against a simulated Notion only. If Notion rejects the API version, set
+  `CB_NOTION_VERSION` to a current one.
+
+**Microsoft Teams setup**
+
+1. In Microsoft Entra, register an app and add these Microsoft Graph **application** permissions,
+   then grant admin consent: `Team.ReadBasic.All`, `Channel.ReadBasic.All`, `TeamMember.Read.All`,
+   `ChannelMember.Read.All`, `ChannelMessage.Read.All`.
+2. Create a client secret and set `CB_MSTEAMS_TENANT_ID`, `CB_MSTEAMS_CLIENT_ID` and
+   `CB_MSTEAMS_CLIENT_SECRET`. Optionally list teams in `CB_MSTEAMS_TEAMS`.
+
+Each channel becomes one document per day for the last `CB_MSTEAMS_LOOKBACK_DAYS` days, with
+replies under the message they answer; older days roll off. Only channel conversations are
+indexed: no 1:1 or group chats, no meeting chats, no files shared in channels.
+
+- This app can read **every team's channels in the tenant**, unlike the Slack bot, which only
+  sees channels it was invited to. Use `CB_MSTEAMS_TEAMS` to keep sensitive teams out.
+- A public team is still members-only here, because in Teams you have to join it to read it.
+- People are matched by their Microsoft account email. Channels whose members can't be read are
+  skipped.
+- Microsoft treats reading channel messages in bulk as a metered API; check its current
+  licensing terms for your tenant before a large sync.
+- Tested against a simulated Microsoft Graph only.
+
+**SharePoint and OneDrive setup**
+
+1. In Microsoft Entra, register an app (it can be the Teams one) and grant admin consent to
+   these **application** permissions. Microsoft Graph: `Sites.Read.All`, `Files.Read.All`,
+   `GroupMember.Read.All`, `User.Read.All`. SharePoint: `Sites.Read.All`.
+2. Upload a certificate to the app registration. SharePoint does not accept client secrets for
+   app-only access. Put the certificate and its private key in one PEM file, readable only by
+   Company Brain, and set `CB_SHAREPOINT_CERT_FILE` to its path, plus `CB_SHAREPOINT_TENANT_ID`
+   and `CB_SHAREPOINT_CLIENT_ID`.
+3. Optionally limit it with `CB_SHAREPOINT_SITES`, `CB_SHAREPOINT_ONEDRIVE` and
+   `CB_SHAREPOINT_ONEDRIVE_USERS`.
+
+Files in every site's document libraries are indexed: Word, Excel, PowerPoint, PDF, text,
+Markdown, CSV, HTML and JSON, up to `CB_SHAREPOINT_MAX_FILE_MB`. Site pages, lists and the
+recycle bin are not.
+
+- Each file's own permission list is read on every sync, so broken inheritance and individually
+  shared files are handled. That is one request per file; a first sync of a large tenant is slow.
+- By default only OneDrive files their owner has **shared with someone else** are indexed. Set
+  `CB_SHAREPOINT_ONEDRIVE=all` to include private files (each visible to its owner only) or
+  `off` to leave OneDrive alone.
+- This app can read **every site and every OneDrive in the tenant**. Use `CB_SHAREPOINT_SITES`
+  to keep sensitive sites out.
+- Site groups (Owners, Members, Visitors) are read from SharePoint itself. If the sync notes say
+  a site group could not be read, files shared only through it stay hidden; granting the app
+  SharePoint `Sites.FullControl.All` is the usual fix.
+- Guests and people outside the organization never get access through this connector.
+- Tested against a simulated Microsoft Graph and SharePoint only.
+
+**Slack setup**
+
+1. Create a Slack app with bot scopes `channels:read`, `channels:history`, `groups:read`,
+   `groups:history`, `users:read`, `users:read.email`; install it and set `CB_SLACK_BOT_TOKEN`.
+2. Invite the bot to each channel you want indexed (`/invite @YourBot`). Removing it removes that
+   channel's content at the next sync.
+
+Each channel becomes one document per day for the last `CB_SLACK_LOOKBACK_DAYS` days; older days
+roll off.
+
+## Partner companies (federation)
+
+Two companies that each run Company Brain can let their assistants ask each other questions,
+without either company opening its data or its systems to the other.
+
+- **Turning it on.** Set `CB_FEDERATION_NAME` (for example `acme`). On the Admin API,
+  `GET /api/admin/federation` shows this company's public key. The two administrators exchange
+  names, addresses and public keys out of band and each registers the other with
+  `POST /api/admin/partners`.
+- **Sharing.** Each partner gets a team named `partner:<name>`. A document reaches a partner
+  only if an administrator shares it with that team, and only if its classification is at or
+  below the ceiling set for that partner (Internal by default). "Everyone in the company" does
+  not include partners. Partners never see memories.
+- **Asking.** A person writes `@borealis what is the lead time for the A-200?`, or the assistant
+  decides to ask when a question is about the partner. The reply is always shown as the
+  partner's statement, never merged into our own answer, and is checked for prompt injection.
+- **What cannot leave.** The question itself is what leaves the company, so a conversation that
+  has touched material above the partner's outbound limit cannot send one, and secrets are
+  redacted from questions.
+- **On the wire.** Every request and reply is signed (Ed25519), addressed, and valid for 60
+  seconds. Request ids make retries and replays harmless: the work is done once and the stored
+  reply is returned. Retries back off, and a partner that keeps failing is left alone for a
+  short while so it cannot slow every answer down.
+- **Audit.** Both companies log every question sent, received and rejected.
+
+The leak test (`python -m app.leakcheck`) checks partners the same way it checks people.
+
+Try it: `uv run python -m twoco.demo --keep` starts two demo companies on this machine.
+`uv run python -m twoco.bench` runs them with a fault-injecting proxy between them and writes
+[twoco/RESULTS.md](twoco/RESULTS.md). The design, its tradeoffs and limits are written up in
+[FEDERATION.md](FEDERATION.md).
+
+Limits to know about: the signing key is stored in the database file; partner addresses are
+plain URLs you must serve over HTTPS yourself; there is no key rotation or discovery yet.
+
+## Checking access
+
+- **Access check** (Admin screen): pick a person and a document number or source link to see
+  why they can or cannot read it. It shows sharing and classification only, never content, and
+  every check is logged.
+- **Leak test**: `python -m app.leakcheck [--agent]` runs every person (and partner) against
+  every document through the document list, open-by-id, search and, with `--agent`, the
+  assistant. It compares the results with a second, independent implementation of the access
+  rules in `app/explain.py` and exits non-zero on any disagreement.
+
+## Responsible AI
+
+| Risk | What the app does |
+|---|---|
+| Confidential data disclosure | Retrieval-time access control (above); least-privilege tools |
+| Prompt injection via documents or shared memory | Retrieved text is wrapped and labelled as data; suspicious documents are flagged at ingest; shared memories that read like instructions are rejected. The real backstop is that the model never holds data the user couldn't read anyway. |
+| Secrets and identifiers in prompts or answers | API keys, private keys, card numbers and SSNs are redacted on input, output and in logs |
+| Hallucination | Answers must cite retrieved documents; citations to anything not retrieved this turn are stripped; the model is told to say "I couldn't find that" |
+| Over-reliance on consequential topics | Prompted to point to the responsible human for pay, hiring, legal, medical and safety questions; visible "AI can be wrong" notice |
+| Accountability | Append-only audit log of logins, questions, tools run, documents used and denied access attempts; thumbs up/down feedback |
+| Abuse | Per-user rate limit, login throttling, message size cap, agent step cap |
+| Data minimisation | Optional conversation retention window (`CB_RETENTION_DAYS`); users can delete their own conversations and memories |
+
+## Layout
+
+```
+app/access.py      the access rule, as a SQL predicate
+app/knowledge.py   ingest + permission-filtered hybrid search (keyword + semantic)
+app/embeddings.py  local embedding and reranking models
+app/federation.py  signed question exchange with partner companies
+app/explain.py     independent access rules: admin access check and leak-test oracle
+app/leakcheck.py   every person x every document leak test
+twoco/             two-company demo and fault-injection benchmark
+app/memory.py      scoped, classified memory
+app/sso.py         OpenID Connect sign-in
+app/connectors/    Google Drive, Slack, Confluence, Notion, Jira, GitHub, Linear, Microsoft Teams and SharePoint/OneDrive, plus the shared sync rules (base.py)
+app/sync.py        runs connectors: scheduler, admin trigger, CLI
+app/agent.py       Claude tool loop (search, read, remember, recall) and search-only fallback
+app/guardrails.py  redaction and injection flagging
+app/main.py        HTTP API (interactive docs at /api/docs)
+app/static/        chat UI
+tests/             access-control test suite:  uv run pytest
+```
+
+## Before a real rollout
+
+- Set a strong `CB_SECRET_KEY`, turn off `CB_SEED_DEMO`, and serve behind HTTPS.
+- Turn on SSO and then set `CB_PASSWORD_LOGIN=0`. SAML-only providers and SCIM deprovisioning
+  are not supported yet.
+- The connectors have been tested against simulated Drive, Slack, Confluence, Notion, Jira, GitHub, Linear, Microsoft Teams and SharePoint/OneDrive APIs, not live
+  workspaces. Run a first sync on a small shared drive / one channel / one space and check the
+  sync notes.
+- Permission changes at the source take effect at the next sync, not instantly.
+- SQLite suits a single instance. Move to Postgres for multiple replicas or large corpora.
+- The audit log includes the text of questions. Tell employees, and restrict who is an admin.
+- Answers already given stay in a user's history if their access is later revoked.
