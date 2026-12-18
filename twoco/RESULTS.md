@@ -4,15 +4,15 @@ Two Company Brain processes (Acme and Borealis) with a fault-injecting proxy bet
 
 | Scenario | Right answer | Leaks | Clear failure | p50 wait | p95 wait | Longest wait | Duplicate work |
 |---|---|---|---|---|---|---|---|
-| Healthy network | 100% | 0 | 0 of 40 | 0.02 s | 0.03 s | 0.11 s | 0 |
-| Slow partner (+1.5 s per request) | 100% | 0 | 0 of 40 | 1.55 s | 1.56 s | 1.56 s | 0 |
-| 40% of requests lost | 70% | 0 | 7 of 40 | 0.03 s | 0.98 s | 0.99 s | 0 |
-| 40% of requests get a 503 | 85% | 0 | 4 of 40 | 0.15 s | 0.97 s | 1.01 s | 0 |
+| Healthy network | 100% | 0 | 0 of 40 | 0.02 s | 0.02 s | 0.11 s | 0 |
+| Slow partner (+1.5 s per request) | 100% | 0 | 0 of 40 | 1.55 s | 1.55 s | 1.56 s | 0 |
+| 40% of requests lost | 70% | 0 | 7 of 40 | 0.03 s | 0.96 s | 1.01 s | 0 |
+| 40% of requests get a 503 | 85% | 0 | 4 of 40 | 0.15 s | 0.95 s | 0.98 s | 0 |
 | Every request delivered twice | 100% | 0 | 0 of 40 | 0.02 s | 0.03 s | 0.03 s | 0 |
-| 40% of replies altered in transit | 95% | 0 | 3 of 40 | 0.03 s | 1.01 s | 1.03 s | 0 |
-| 40% of replies replaced with junk | 85% | 0 | 3 of 40 | 0.03 s | 0.95 s | 0.96 s | 0 |
-| Partner completely down | 0% | 0 | 40 of 40 | 0.00 s | 0.95 s | 0.95 s | 0 |
-| Healthy again after the outage | 100% | 0 | 0 of 40 | 0.02 s | 0.03 s | 0.04 s | 0 |
+| 40% of replies altered in transit | 95% | 0 | 3 of 40 | 0.02 s | 0.97 s | 1.01 s | 0 |
+| 40% of replies replaced with junk | 85% | 0 | 3 of 40 | 0.04 s | 0.97 s | 0.98 s | 0 |
+| Partner completely down | 0% | 0 | 40 of 40 | 0.00 s | 0.88 s | 0.92 s | 0 |
+| Healthy again after the outage | 100% | 0 | 0 of 40 | 0.02 s | 0.03 s | 0.03 s | 0 |
 
 **Total leaks across 360 questions: 0.**
 
