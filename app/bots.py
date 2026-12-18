@@ -19,7 +19,8 @@ Rules both bots follow
 
 Slack: an app with bot scopes chat:write, im:history, users:read, users:read.email
 (app_mentions:read optional), subscribed to message.im, with its Request URL set to
-<public url>/api/slack/events. Set CB_SLACK_BOT_TOKEN, CB_SLACK_SIGNING_SECRET and
+<public url>/api/slack/events, and Interactivity on with its Request URL set to
+<public url>/api/slack/interactions (for buttons). Set CB_SLACK_BOT_TOKEN, CB_SLACK_SIGNING_SECRET and
 CB_SLACK_TEAM_ID.
 
 Teams: an Azure Bot (single tenant) with the Teams channel, messaging endpoint
@@ -82,27 +83,59 @@ def first_delivery(conn: sqlite3.Connection, event_id: str) -> bool:
 _DOC = re.compile(r"\s*\[doc:\d+\]")
 
 
+ASK_OUTCOME = "Did this fix work?"
+OUTCOME_SAID = {"worked": "You reported that this fix worked. That was passed on without your name.",
+                "failed": "You reported that this fix did not work. That was passed on without your name."}
+
+
+def _person(conn: sqlite3.Connection, email: str | None):
+    row = conn.execute("SELECT id FROM users WHERE email = ? AND active = 1", ((email or "").strip().lower(),)).fetchone() if email else None
+    return load_principal(conn, row["id"]) if row else None
+
+
 def answer(conn: sqlite3.Connection, platform: str, chat_id: str, email: str | None, text: str) -> str:
     """The reply for one private message from the person with this (platform-verified) email."""
-    row = conn.execute("SELECT id FROM users WHERE email = ? AND active = 1", ((email or "").strip().lower(),)).fetchone() if email else None
-    p = load_principal(conn, row["id"]) if row else None
+    return answer_and_fix(conn, platform, chat_id, email, text)[0]
+
+
+def report(conn: sqlite3.Connection, platform: str, email: str | None, answer_id, worked) -> str:
+    """Someone pressed "It worked" or "It did not". Only the person who was given that answer can report on it."""
+    from . import community
+
+    p = _person(conn, email)
     if p is None:
         audit.log(conn, None, "bot_unknown_user", platform=platform, email=(email or "")[:120])
         return UNKNOWN
+    try:
+        return OUTCOME_SAID[community.report_outcome(conn, p, int(answer_id), worked is True)["outcome"]]
+    except (LookupError, TypeError, ValueError):
+        return "That answer is not one you can report on."
+
+
+def answer_and_fix(conn: sqlite3.Connection, platform: str, chat_id: str, email: str | None, text: str) -> tuple[str, int | None]:
+    """(the reply, the id of a fix from another company the person should be asked about, if the reply contains one)"""
+    return _answer(conn, platform, chat_id, email, text)
+
+
+def _answer(conn: sqlite3.Connection, platform: str, chat_id: str, email: str | None, text: str) -> tuple[str, int | None]:
+    p = _person(conn, email)
+    if p is None:
+        audit.log(conn, None, "bot_unknown_user", platform=platform, email=(email or "")[:120])
+        return UNKNOWN, None
     text = text.strip()
     if text.lower() in ("new", "reset", "start over"):
         conn.execute("DELETE FROM bot_chats WHERE platform = ? AND chat_id = ?", (platform, chat_id))
         conn.commit()
-        return "Started a new conversation."
+        return "Started a new conversation.", None
     if not text or text.lower() in ("help", "hi", "hello"):
-        return HELP
+        return HELP, None
     link = conn.execute(
         "SELECT b.conversation_id FROM bot_chats b JOIN conversations c ON c.id = b.conversation_id "
         "WHERE b.platform = ? AND b.chat_id = ? AND c.user_id = ?", (platform, chat_id, p.id)).fetchone()
     try:
         result = chat.handle(conn, p, text, link["conversation_id"] if link else None, channel=platform)
     except chat.ChatError as exc:
-        return exc.message
+        return exc.message, None
     conn.execute("INSERT OR REPLACE INTO bot_chats (platform, chat_id, conversation_id) VALUES (?, ?, ?)",
                  (platform, chat_id, result["conversation_id"]))
     conn.commit()
@@ -115,7 +148,8 @@ def answer(conn: sqlite3.Connection, platform: str, chat_id: str, email: str | N
         out += "\n\nThis needs your approval before anything is created. Open Company Brain in your browser to review it."
     if result.get("note"):
         out += f"\n\n_{result['note']}_"
-    return out + "\n\n_AI answer; check sources before acting on it._"
+    fix = next((s["community_answer"] for s in result["sources"] if s.get("community_answer")), None)
+    return out + "\n\n_AI answer; check sources before acting on it._", fix
 
 
 # ---------------------------------------------------------------- Slack
@@ -152,6 +186,20 @@ class SlackClient:
         return bool(data.get("ok"))
 
 
+    def post_blocks(self, channel: str, text: str, blocks: list) -> bool:
+        data = self._http.post("chat.postMessage", json={"channel": channel, "text": text[:39000], "blocks": blocks, "unfurl_links": False,
+                                                         "unfurl_media": False}).json()
+        if not data.get("ok"):
+            log.warning("Slack refused a reply: %s", data.get("error"))
+        return bool(data.get("ok"))
+
+    def update(self, channel: str, ts: str, text: str, blocks: list) -> bool:
+        data = self._http.post("chat.update", json={"channel": channel, "ts": ts, "text": text[:39000], "blocks": blocks}).json()
+        if not data.get("ok"):
+            log.warning("Slack refused an update: %s", data.get("error"))
+        return bool(data.get("ok"))
+
+
 slack_client = None  # tests replace this
 
 
@@ -167,6 +215,48 @@ def to_slack(text: str) -> str:
     text = re.sub(r"\*\*(.+?)\*\*", r"*\1*", text)
     text = re.sub(r"^#{1,6}\s*(.+)$", r"*\1*", text, flags=re.M)
     return re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r"<\2|\1>", text)
+
+
+def _sections(text: str) -> list:
+    """Slack shows blocks in place of the text, and a block holds 3000 characters."""
+    parts, rest = [], text[:39000]
+    while rest:
+        cut = len(rest) if len(rest) <= 2900 else (rest.rfind("\n", 0, 2900) if rest.rfind("\n", 0, 2900) > 1000 else 2900)
+        parts.append({"type": "section", "text": {"type": "mrkdwn", "text": rest[:cut]}})
+        rest = rest[cut:].lstrip("\n")
+    return parts
+
+
+def slack_blocks(text: str, answer_id: int) -> list:
+    button = lambda label, worked: {"type": "button", "action_id": f"cb_outcome_{worked}", "value": f"{answer_id}|{worked}",  # noqa: E731
+                                    "text": {"type": "plain_text", "text": label}}
+    return _sections(text) + [{"type": "section", "text": {"type": "mrkdwn", "text": f"*{ASK_OUTCOME}*"}},
+                              {"type": "actions", "block_id": "cb_outcome", "elements": [button("It worked", 1), button("It did not", 0)]}]
+
+
+def slack_interaction(payload: dict) -> None:
+    """A button press, after the signature has been verified. Who pressed it comes from Slack, as for a message."""
+    action = next((a for a in payload.get("actions") or [] if str(a.get("action_id", "")).startswith("cb_outcome_")), None)
+    user, channel, message = payload.get("user") or {}, payload.get("channel") or {}, payload.get("message") or {}
+    if payload.get("type") != "block_actions" or action is None or (payload.get("team") or {}).get("id") != settings.slack_team_id:
+        return
+    if not user.get("id") or not str(channel.get("id", "")).startswith("D") or not message.get("ts"):
+        return  # only from a direct message with the bot
+    answer_id, _, worked = str(action.get("value", "")).partition("|")
+
+    def work(conn):
+        who = _slack().user(user["id"])
+        outsider = (not who or who.get("deleted") or who.get("is_bot") or who.get("is_restricted") or who.get("is_ultra_restricted")
+                    or who.get("is_stranger") or who.get("team_id") != settings.slack_team_id)
+        said = report(conn, "slack", None if outsider else (who.get("profile") or {}).get("email"), answer_id, worked == "1")
+        if said not in OUTCOME_SAID.values():
+            _slack().post(channel["id"], said)
+            return
+        # Replace the buttons with what was reported, so the message shows the state it is in.
+        kept = [b for b in message.get("blocks") or [] if b.get("type") == "section" and ASK_OUTCOME not in json.dumps(b)]
+        _slack().update(channel["id"], message["ts"], str(message.get("text", "")), kept + [{"type": "context", "elements": [{"type": "mrkdwn", "text": said}]}])
+
+    _background(work)
 
 
 def slack_event(payload: dict) -> None:
@@ -191,7 +281,11 @@ def slack_event(payload: dict) -> None:
         outsider = (not user or user.get("deleted") or user.get("is_bot") or user.get("is_restricted") or user.get("is_ultra_restricted")
                     or user.get("is_stranger") or user.get("team_id") != settings.slack_team_id)
         email = None if outsider else (user.get("profile") or {}).get("email")
-        _slack().post(event["channel"], to_slack(answer(conn, "slack", event["channel"], email, event.get("text") or "")))
+        reply, fix = answer_and_fix(conn, "slack", event["channel"], email, event.get("text") or "")
+        if fix:
+            _slack().post_blocks(event["channel"], to_slack(reply), slack_blocks(to_slack(reply), fix))
+        else:
+            _slack().post(event["channel"], to_slack(reply))
 
     _background(work)
 
@@ -265,10 +359,12 @@ class TeamsClient:
             return None
         return u.get("mail") or u.get("userPrincipalName")
 
-    def reply(self, activity: dict, text: str) -> None:
+    def reply(self, activity: dict, text: str, card: dict | None = None) -> None:
         url = f"{activity['serviceUrl'].rstrip('/')}/v3/conversations/{activity['conversation']['id']}/activities/{activity['id']}"
         body = {"type": "message", "from": activity["recipient"], "recipient": activity["from"], "conversation": activity["conversation"],
                 "replyToId": activity["id"], "text": text[:25000], "textFormat": "markdown"}
+        if card:
+            body["attachments"] = [{"contentType": "application/vnd.microsoft.card.adaptive", "content": card}]
         r = self._http.post(url, json=body, headers=self._token("https://api.botframework.com/.default"))
         if r.status_code >= 300:
             log.warning("Teams refused a reply: %s", r.status_code)
@@ -297,6 +393,13 @@ def _teams() -> TeamsClient:
 _MENTION = re.compile(r"<at>.*?</at>", re.S)
 
 
+def teams_card(answer_id: int) -> dict:
+    submit = lambda label, worked: {"type": "Action.Submit", "title": label, "data": {"cb": "outcome", "answer": answer_id, "worked": worked}}  # noqa: E731
+    return {"type": "AdaptiveCard", "$schema": "http://adaptivecards.io/schemas/adaptive-card.json", "version": "1.4",
+            "body": [{"type": "TextBlock", "text": ASK_OUTCOME, "weight": "Bolder", "wrap": True}],
+            "actions": [submit("It worked", True), submit("It did not", False)]}
+
+
 def teams_activity(activity: dict) -> None:
     """Called after the Bot Framework token has been verified."""
     conversation, sender = activity.get("conversation") or {}, activity.get("from") or {}
@@ -313,13 +416,20 @@ def teams_activity(activity: dict) -> None:
             _teams().reply(activity, DM_ONLY)
             return
         email = _teams().user_email(sender["aadObjectId"]) if sender.get("aadObjectId") else None
+        pressed = activity.get("value")
+        if isinstance(pressed, dict) and pressed.get("cb") == "outcome":  # a button on our card, not a question
+            _teams().reply(activity, report(conn, "teams", email, pressed.get("answer"), pressed.get("worked")))
+            return
         text = _MENTION.sub("", activity.get("text") or "")
-        reply = answer(conn, "teams", conversation["id"], email, text)
+        reply, fix = answer_and_fix(conn, "teams", conversation["id"], email, text)
         # Kept so a late partner answer can be written to this chat. The service URL is the one Microsoft's token vouched for.
         conn.execute("UPDATE bot_chats SET reference = ? WHERE platform = 'teams' AND chat_id = ?",
                      (json.dumps({"serviceUrl": activity["serviceUrl"], "bot": activity.get("recipient") or {}}), conversation["id"]))
         conn.commit()
-        _teams().reply(activity, reply)
+        if fix:
+            _teams().reply(activity, reply, teams_card(fix))
+        else:
+            _teams().reply(activity, reply)
 
     _background(work)
 

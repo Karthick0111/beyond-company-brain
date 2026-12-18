@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import urllib.parse
 import logging
 import os
 import sqlite3
@@ -653,6 +654,22 @@ async def slack_events(request: Request):
     # Acknowledge now; the answer is posted afterwards. Redeliveries are dropped by event id.
     await run_in_threadpool(bots.slack_event, payload)
     return {"ok": True}
+
+
+@app.post("/api/slack/interactions")
+async def slack_interactions(request: Request):
+    """Button presses. Slack sends them as a form with one field, signed like its events."""
+    raw = await request.body()
+    if not bots.slack_enabled() or len(raw) > 200_000 or not bots.slack_verify(
+            raw, request.headers.get("X-Slack-Request-Timestamp", ""), request.headers.get("X-Slack-Signature", "")):
+        raise HTTPException(401, "Not authenticated")
+    try:
+        payload = json.loads(urllib.parse.parse_qs(raw.decode())["payload"][0])
+    except (ValueError, KeyError, IndexError):
+        raise HTTPException(400, "Malformed request")
+    if isinstance(payload, dict):
+        await run_in_threadpool(bots.slack_interaction, payload)
+    return Response(status_code=200)
 
 
 @app.post("/api/teams/messages")

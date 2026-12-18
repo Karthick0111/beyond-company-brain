@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from app import actions, community, federation, knowledge, receipts, totem
+from app import bots, actions, community, federation, knowledge, receipts, totem
 from app.agent import run_turn
 from tests.test_receipts import Them
 from tests.test_totem import net  # noqa: F401  (fixture)
@@ -417,3 +417,75 @@ def test_a_person_reports_whether_the_fix_worked_without_their_name(net, conn, s
     relay.key = Them().key
     r = client.post("/api/chat", json={"message": "Zorblat two: the VPN is stuck on connecting on my Mac"}, headers=login("erin")).json()
     assert "community_answer" not in json.dumps(r["sources"]) and "worked for 5" not in r["answer"]
+
+
+# ---------------------------------------------------------------- the same question in Slack and Teams
+
+from tests.test_bots import slack, teams  # noqa: E402,F401
+
+
+@pytest.fixture()
+def relayed(net, conn, setup):  # noqa: F811
+    """A relay that answers every question with a fix and records what it is told about it."""
+    relay, ours, got = Them(), federation.public_key(conn), []
+    totem.add_peer(conn, "borealis", net.hub.address("borealis"), public_key=relay.public, role="exchange")
+
+    def robot(text):
+        got.append(text)
+        said, extra = ("Recorded.", {}) if text.startswith(community.OUTCOME_MARK) else ("Approve the system extension, then restart.",
+                                                                                         {"found": True, "answer_ref": f"ref-{len(got)}"})
+        return said + receipts.TRAILER + relay.receipt(ours, net.hub.messages[-1]["id"], text, said, **extra)
+
+    net.hub.auto_reply[net.hub.address("borealis")] = robot
+    yield lambda: [community._unpack(t, community.OUTCOME_MARK)[0] for t in got if t.startswith(community.OUTCOME_MARK)]
+    conn.execute("DELETE FROM conversations WHERE title LIKE 'Zorblat%'")
+    conn.commit()
+
+
+def test_slack_asks_whether_the_fix_worked_and_only_the_asker_can_say(relayed, slack, conn):  # noqa: F811
+    slack.dm("U-ERIN", "Zorblat: the VPN is stuck on connecting on my Mac")
+    [(channel, blocks)] = slack.blocks
+    assert channel == "D-U-ERIN" and "Approve the system extension" in json.dumps(blocks[0]) and "Did this fix work?" in json.dumps(blocks[-2])
+    yes, no = blocks[-1]["elements"]
+    assert (yes["text"]["text"], no["text"]["text"]) == ("It worked", "It did not") and yes["action_id"] != no["action_id"]
+    answer_id = int(yes["value"].split("|")[0])
+    assert yes["value"] == f"{answer_id}|1" and no["value"] == f"{answer_id}|0"
+    # Not signed, another workspace, a channel, a guest, and somebody else's answer: nothing is reported.
+    assert slack.press("U-ERIN", "D-U-ERIN", yes["value"], blocks, sign=False).status_code == 401
+    slack.press("U-ERIN", "D-U-ERIN", yes["value"], blocks, team="T-OTHER")
+    slack.press("U-ERIN", "C-GENERAL", yes["value"], blocks)
+    slack.press("U-GUEST", "D-U-GUEST", yes["value"], blocks)
+    slack.press("U-DAVE", "D-U-DAVE", yes["value"], blocks)
+    slack.press("U-ERIN", "D-U-ERIN", "not-a-number|1", blocks)
+    assert relayed() == [] and slack.updates == []
+    assert [text for _, text, _ in slack.posts[1:]] == [bots.UNKNOWN, "That answer is not one you can report on.", "That answer is not one you can report on."]
+    assert conn.execute("SELECT outcome FROM community_answers WHERE id = ?", (answer_id,)).fetchone()["outcome"] == ""
+    # Erin presses "It did not". The relay hears only the reference and no; the buttons give way to what was reported.
+    assert slack.press("U-ERIN", "D-U-ERIN", no["value"], blocks, action_id=no["action_id"]).status_code == 200
+    assert relayed() == [{"ref": "ref-1", "worked": False}]
+    [(channel, ts, after)] = slack.updates
+    assert (channel, ts) == ("D-U-ERIN", "9.9") and after[:-1] == blocks[:-2] and "did not work" in json.dumps(after[-1]) and "actions" not in [b["type"] for b in after]
+    # An ordinary answer has no buttons.
+    slack.dm("U-ERIN", "PTO policy")
+    assert len(slack.blocks) == 1
+
+
+def test_teams_asks_whether_the_fix_worked_and_only_the_asker_can_say(relayed, teams, conn, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(bots, "settings", dataclasses.replace(bots.settings, teams_bot_app_id="bot-app-id", teams_bot_app_secret="s", teams_bot_tenant_id="tenant-acme"))
+    teams.send("Zorblat: the VPN is stuck on connecting on my Mac", who="aad-erin")
+    [(chat_id, card)] = teams.cards
+    assert "Approve the system extension" in teams.replies[-1][1] and card["body"][0]["text"] == "Did this fix work?"
+    yes, no = (a["data"] for a in card["actions"])
+    assert [a["title"] for a in card["actions"]] == ["It worked", "It did not"] and (yes["worked"], no["worked"]) == (True, False)
+    teams.send("", who="aad-dave", value=yes)                       # somebody else's answer
+    teams.send("", who="aad-guest", value=yes)                      # a guest
+    teams.send("", who="aad-erin", value=yes, kind="groupChat")     # not a private chat
+    teams.send("", who="aad-erin", value={**yes, "answer": "x"})
+    assert teams.send("", who="aad-erin", value=yes, auth=False).status_code == 401
+    assert relayed() == []
+    assert [text for _, text in teams.replies[1:]] == ["That answer is not one you can report on.", bots.UNKNOWN, bots.DM_ONLY, "That answer is not one you can report on."]
+    teams.send("", who="aad-erin", value=yes)
+    assert relayed() == [{"ref": "ref-1", "worked": True}] and teams.replies[-1][1] == bots.OUTCOME_SAID["worked"]
+    assert conn.execute("SELECT outcome FROM community_answers WHERE id = ?", (yes["answer"],)).fetchone()["outcome"] == "worked"
+    teams.send("PTO policy", who="aad-erin")
+    assert len(teams.cards) == 1

@@ -530,6 +530,8 @@ identical.
    `users:read`, `users:read.email`. Turn on the Messages tab under App Home.
 2. Under Event Subscriptions set the Request URL to `<your URL>/api/slack/events` and subscribe
    to the bot event `message.im`.
+   Under Interactivity & Shortcuts turn Interactivity on and set its Request URL to
+   `<your URL>/api/slack/interactions` (needed for the "Did this fix work?" buttons).
 3. Set `CB_SLACK_BOT_TOKEN`, `CB_SLACK_SIGNING_SECRET` (Basic Information) and `CB_SLACK_TEAM_ID`
    (your workspace id, starts with `T`).
 
@@ -779,7 +781,9 @@ Try it (four local instances and a stand-in network and ticket system):
 An answer from another company is a claim. This makes it a claim with evidence.
 
 - Each answer the relay passes on carries a reference. The person who received it is asked
-  "Did this fix work?" (web chat only, not yet in Slack or Teams). Their yes or no goes to the
+  "Did this fix work?", with two buttons, in the web chat and in the Slack and Teams bots. A
+  press in Slack or Teams is checked like a message there: authenticated, private chat only,
+  and only from the person who was given that answer. Their yes or no goes to the
   relay with that reference and nothing else: no name, no question text.
 - The relay accepts a report only from the member it gave that answer to, counts each member
   once per fix (its latest report wins), and tells the next asker: "worked for 3, did not work

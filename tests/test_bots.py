@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import time
+import urllib.parse
 
 import jwt
 import pytest
@@ -16,7 +17,7 @@ SECRET = "test-signing-secret"
 
 class FakeSlack:
     def __init__(self):
-        self.posts = []
+        self.posts, self.blocks, self.updates = [], [], []
         self.people = {
             "U-ERIN": {"team_id": "T-ACME", "profile": {"email": "Erin@acme.test"}},
             "U-DAVE": {"team_id": "T-ACME", "profile": {"email": "dave@acme.test"}},
@@ -31,17 +32,26 @@ class FakeSlack:
     def post(self, channel, text, thread_ts=None):
         self.posts.append((channel, text, thread_ts))
 
+    def post_blocks(self, channel, text, blocks):
+        self.posts.append((channel, text, None))
+        self.blocks.append((channel, blocks))
+
+    def update(self, channel, ts, text, blocks):
+        self.updates.append((channel, ts, blocks))
+
 
 class FakeTeams:
     def __init__(self):
-        self.replies = []
+        self.replies, self.cards = [], []
         self.directory = {"aad-erin": "erin@acme.test", "aad-dave": "Dave@acme.test", "aad-guest": None}
 
     def user_email(self, oid):
         return self.directory.get(oid)
 
-    def reply(self, activity, text):
+    def reply(self, activity, text, card=None):
         self.replies.append((activity["conversation"]["id"], text))
+        if card:
+            self.cards.append((activity["conversation"]["id"], card))
 
 
 @pytest.fixture()
@@ -58,6 +68,16 @@ def slack(client, conn, monkeypatch):
         sig = "v0=" + hmac.new(SECRET.encode(), b"v0:" + ts.encode() + b":" + body, hashlib.sha256).hexdigest()
         return client.post("/api/slack/events", content=body, headers={"X-Slack-Request-Timestamp": ts, "X-Slack-Signature": sig if sign else "v0=bad"})
 
+    def press(user, channel, value, blocks=(), team="T-ACME", sign=True, action_id="cb_outcome_1"):
+        payload = {"type": "block_actions", "team": {"id": team}, "user": {"id": user}, "channel": {"id": channel},
+                   "message": {"ts": "9.9", "text": "the answer", "blocks": list(blocks)}, "actions": [{"action_id": action_id, "value": value}]}
+        body = urllib.parse.urlencode({"payload": json.dumps(payload)}).encode()
+        ts = str(int(time.time()))
+        sig = "v0=" + hmac.new(SECRET.encode(), b"v0:" + ts.encode() + b":" + body, hashlib.sha256).hexdigest()
+        return client.post("/api/slack/interactions", content=body, headers={"X-Slack-Request-Timestamp": ts, "X-Slack-Signature": sig if sign else "v0=bad",
+                                                                              "Content-Type": "application/x-www-form-urlencoded"})
+
+    fake.press = press
     fake.send = send
     fake.dm = lambda user, text, channel=None, **kw: send({"type": "message", "channel_type": "im", "user": user, "channel": channel or f"D-{user}", "text": text, "ts": "1.0"}, **kw)
     yield fake
@@ -137,8 +157,8 @@ def teams(client, conn, monkeypatch):
     counter = iter(range(10_000))
 
     def send(text="salary bands", who="aad-dave", kind="personal", tenant="tenant-acme", service="https://smba.trafficmanager.net/emea/", activity_id=None,
-             token_claims=None, kid="k1", signer=key, auth=True, conv=None):
-        activity = {"type": "message", "id": activity_id or f"a{next(counter)}-{time.time_ns()}", "channelId": "msteams", "serviceUrl": service, "text": text,
+             token_claims=None, kid="k1", signer=key, auth=True, conv=None, value=None):
+        activity = {**({"value": value} if value is not None else {}), "type": "message", "id": activity_id or f"a{next(counter)}-{time.time_ns()}", "channelId": "msteams", "serviceUrl": service, "text": text,
                     "from": {"id": "29:x", "aadObjectId": who}, "recipient": {"id": "28:bot"},
                     "conversation": {"id": conv or f"conv-{who}-{kind}", "conversationType": kind, "tenantId": tenant, "isGroup": kind != "personal"}}
         claims = {"iss": "https://api.botframework.com", "aud": "bot-app-id", "serviceurl": "https://smba.trafficmanager.net/emea/",
