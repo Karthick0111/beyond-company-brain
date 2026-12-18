@@ -200,7 +200,29 @@ CREATE TABLE IF NOT EXISTS totem_outbound (
     receipt         TEXT NOT NULL DEFAULT '',     -- verified | unverified | none | invalid: why
     receipt_id      TEXT NOT NULL DEFAULT '',
     found           INTEGER,                      -- did they say they found anything (from their receipt)
-    created_at      TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at      TEXT NOT NULL DEFAULT (datetime('now')),
+    state           TEXT NOT NULL DEFAULT 'queued',  -- queued | sent | failed
+    question        TEXT NOT NULL DEFAULT '',
+    user_id         INTEGER,
+    cb_conversation_id INTEGER,                   -- where a late answer is to be shown
+    late            INTEGER NOT NULL DEFAULT 0,   -- the person stopped waiting; deliver the answer when it comes
+    late_at         REAL,
+    delivered       INTEGER NOT NULL DEFAULT 0,
+    expires_at      REAL,
+    last_error      TEXT NOT NULL DEFAULT ''
+);
+-- Everything this company sends over Totem is written here first, then sent, and retried until accepted.
+CREATE TABLE IF NOT EXISTS totem_outbox (
+    id              TEXT PRIMARY KEY,             -- also the idempotency key, so a repeat can never duplicate
+    kind            TEXT NOT NULL,                -- question | reply | ack | outcome
+    path            TEXT NOT NULL,
+    body            TEXT NOT NULL,
+    ref             TEXT NOT NULL DEFAULT '',
+    state           TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','sent','failed','cancelled')),
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at REAL NOT NULL DEFAULT 0,
+    created_at      REAL NOT NULL,
+    last_error      TEXT NOT NULL DEFAULT ''
 );
 -- Signed receipts for exchanges with partner companies: ones we issued and ones we were given. Hashes only, no content.
 CREATE TABLE IF NOT EXISTS receipts (
@@ -257,6 +279,15 @@ _ADDED_COLUMNS = [
     ("totem_outbound", "receipt", "TEXT NOT NULL DEFAULT ''"),
     ("totem_outbound", "receipt_id", "TEXT NOT NULL DEFAULT ''"),
     ("totem_outbound", "found", "INTEGER"),
+    ("totem_outbound", "state", "TEXT NOT NULL DEFAULT 'sent'"),
+    ("totem_outbound", "question", "TEXT NOT NULL DEFAULT ''"),
+    ("totem_outbound", "user_id", "INTEGER"),
+    ("totem_outbound", "cb_conversation_id", "INTEGER"),
+    ("totem_outbound", "late", "INTEGER NOT NULL DEFAULT 0"),
+    ("totem_outbound", "late_at", "REAL"),
+    ("totem_outbound", "delivered", "INTEGER NOT NULL DEFAULT 1"),
+    ("totem_outbound", "expires_at", "REAL"),
+    ("totem_outbound", "last_error", "TEXT NOT NULL DEFAULT ''"),
     ("totem_inbound", "origin", "TEXT NOT NULL DEFAULT ''"),
     ("partners", "onward_max_classification", "INTEGER NOT NULL DEFAULT -1"),               # who here approves what they ask to have done                     # last time permissions were re-checked at the source
 ]

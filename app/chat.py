@@ -58,7 +58,7 @@ def handle(conn: sqlite3.Connection, p: Principal, message: str, conversation_id
         )
     ]
     started = time.monotonic()
-    result = agent.run_turn(conn, p, history, text, taint)
+    result = agent.run_turn(conn, p, history, text, taint, conv_id)
     seconds = round(time.monotonic() - started, 3)
 
     conn.execute("INSERT INTO messages (conversation_id, role, content) VALUES (?, 'user', ?)", (conv_id, text))
@@ -97,5 +97,6 @@ def handle(conn: sqlite3.Connection, p: Principal, message: str, conversation_id
         "mode": result.mode,
         "note": result.note if result.mode == "offline" else "",
         "redacted": sorted(set(input_redactions + result.redactions)),
+        "pending_partner": result.pending,
         "actions": [actions.get(conn, p, i) for i in result.proposed_actions],
     }

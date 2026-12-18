@@ -57,10 +57,19 @@ class Company:
                "CB_COMPANY_NAME": {"acme": "Acme Robotics", "borealis": "Borealis Parts", "cirrus": "Cirrus Metals"}[name], "CB_SYNC_INTERVAL_MINUTES": "0",
                "CB_RATE_LIMIT_PER_MIN": "100000", "CB_OIDC_ISSUER": "", "CB_PUBLIC_URL": self.url, **extra_env}
         self.log = open(os.path.join(self.dir, "server.log"), "w")
-        self.proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--port", str(port), "--log-level", "warning"],
-                                     cwd=ROOT, env=env, stdout=self.log, stderr=subprocess.STDOUT)
+        self._env = env
+        self.launch()
         self.http = httpx.Client(base_url=self.url, timeout=120)
         self._tokens: dict[str, str] = {}
+
+    def launch(self) -> None:
+        self.proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--port", str(self.port), "--log-level", "warning"],
+                                     cwd=ROOT, env=self._env, stdout=self.log, stderr=subprocess.STDOUT)
+
+    def halt(self, hard: bool = False) -> None:
+        """Stop the process and keep its data, as in a crash (hard) or a deploy."""
+        self.proc.kill() if hard else self.proc.terminate()
+        self.proc.wait(15)
 
     def wait(self, seconds: float = 120) -> None:
         deadline = time.time() + seconds
@@ -92,6 +101,9 @@ class Company:
         return r.json()
 
     def stop(self) -> None:
+        if self.proc.poll() is not None:
+            self.log.close()
+            return
         self.proc.terminate()
         try:
             self.proc.wait(10)

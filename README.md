@@ -559,10 +559,41 @@ its partners and return the answer. Every hop has to opt in:
 
 Limits: the path is declared by the forwarding company, so a company that hides that it is
 forwarding gets its own (direct) sharing limit; that is a breach of trust the receipts would
-later show, not something the receiver can detect. With the default 5 second inbox check and
-10 second wait, a two-hop answer can time out; the demo checks every 0.3 seconds. Try it:
+later show, not something the receiver can detect. With the default 5 second inbox check, the second hop often takes longer than the middle
+company waits (6 seconds); it then answers that it found nothing. The demo checks every 0.3 seconds. Try it:
 
     uv run python -m twoco.three_demo
+
+## Durable delivery
+
+Nothing sent to another company over Totem exists only in memory.
+
+- **Written down first.** Every outgoing message (a question, an answer, a receipt
+  acknowledgement, the outcome of a request) is stored in an outbox in the database and sent
+  from there. If the network or this server goes down, it is still there afterwards.
+- **Retried, not repeated.** A message that could not be sent is tried again after 1 second,
+  then 5, 15, 60, and every 5 minutes, for up to 24 hours. Every attempt carries the same
+  idempotency key, so a message the network already accepted is never delivered twice. An
+  incoming message is acknowledged only after the reply to it has been accepted.
+- **Late answers reach the person.** Someone who asks a partner waits a few seconds
+  (`CB_FEDERATION_TIMEOUT_S`). If there is no answer by then they are told the question is
+  saved, and the answer is added to the same conversation when it arrives, with the same
+  checks as any partner answer (redaction, the planted-instructions warning, the signed
+  receipt). The chat screen shows it without a reload.
+- **Giving up is visible.** After 24 hours the question is dropped, the person is told in
+  the conversation, and the audit log records it (`totem_delivery_abandoned`). The Totem
+  card on the Admin screen shows what is waiting and the last error.
+- **Forwarding is safe to repeat.** If the company in the middle crashes while a forwarded
+  question is out, answering the original again re-uses the same forwarded question instead
+  of sending a second one.
+
+Limits: a late answer is added to the web conversation; a question asked from Slack or Teams
+gets no late message there yet. Answers retried after an outage can arrive out of order;
+the receipt numbers show the real order. A question that takes many seconds makes the
+partner look slow, and repeated slow answers open the circuit breaker for a while. Try it
+(kills and restarts each company in turn):
+
+    uv run python -m twoco.outage_demo
 
 ## Responsible AI
 

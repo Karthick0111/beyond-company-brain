@@ -226,7 +226,7 @@ def reset_breakers() -> None:
         _inbound.clear()
 
 
-def ask(conn: sqlite3.Connection, p: Principal, partner_name: str, question: str, taint: int = 0) -> dict:
+def ask(conn: sqlite3.Connection, p: Principal, partner_name: str, question: str, taint: int = 0, conversation_id: int | None = None) -> dict:
     """Send one question to a partner company on behalf of user `p`. Never raises: failures come
     back as {"ok": False, "error": ...} so the assistant can tell the user what happened."""
     name = partner_name.strip().lower().lstrip("@")
@@ -255,8 +255,13 @@ def ask(conn: sqlite3.Connection, p: Principal, partner_name: str, question: str
     error, attempts = "no attempt made", 0
     if partner["totem_address"] and not partner["base_url"]:
         # Reached through Totem's network instead of directly. Same checks before, same handling after.
-        out = totem.exchange(conn, partner, question, rid, deadline)
+        out = totem.exchange(conn, partner, question, rid, deadline, user_id=p.id, conversation_id=conversation_id)
         _breaker_record(partner["id"], out["ok"])
+        if out.get("pending"):
+            return done({"ok": False, "pending": True, "attempts": out["attempts"], "request_id": rid, "seconds": round(time.monotonic() - started, 3),
+                         "error": (f"{name} has not answered yet. Your question was delivered and is saved here; " if out.get("sent") else
+                                   f"Your question could not be sent to {name} yet ({out['error']}). It is saved and will keep being sent; ")
+                                  + f"their answer will be added to this conversation when it arrives, for up to {totem.KEEP_TRYING_HOURS} hours."})
         if not out["ok"]:
             return done({"ok": False, "error": f"{name} could not be asked: {out['error']}.", "attempts": out["attempts"], "request_id": rid,
                          "seconds": round(time.monotonic() - started, 3)})

@@ -14,6 +14,12 @@ decide what a connected agent may LEARN or CAUSE; Totem's own docs put that on t
   * Every message is handled once. Totem keeps a message until it is acknowledged, so it can
     arrive again; the reply is stored before it is sent, re-sent with the same idempotency
     key if sending failed, and the message is acknowledged only after the reply was accepted.
+  * Nothing sent is only in memory. Every outgoing message (question, reply, receipt
+    acknowledgement, request outcome) is written to an outbox first and sent from there,
+    retried on a widening schedule for up to 24 hours, always with the same idempotency key,
+    so an outage or a restart on either side delays a message but neither loses nor repeats
+    it. A person who asks a partner waits a few seconds; if the answer is not back by then
+    they are told it is on its way, and it is added to their conversation when it arrives.
   * Loops stop: nothing is answered at hop count 8 or more, after 10 replies in one
     conversation, or beyond a per-partner rate limit that is kept in the database (so it
     holds across several processes). A reply to one of OUR questions is never answered.
@@ -48,7 +54,6 @@ import re
 import sqlite3
 import threading
 import time
-import uuid
 
 import httpx
 
@@ -61,7 +66,9 @@ MAX_TEXT = 2000
 MAX_REPLY = 8000
 MAX_HOPS = 8                 # Totem's documented loop cap
 MAX_REPLIES_PER_CONVERSATION = 10
-MAX_SEND_ATTEMPTS = 5
+RETRY_SECONDS = (1, 5, 15, 60, 300)   # wait before each further attempt; the last value repeats
+KEEP_TRYING_HOURS = 24                # after this an undelivered message is given up, and that is recorded
+LATE_GRACE_SECONDS = 2
 MAX_PATH = 3                 # companies a question may pass through, the first asker included
 FORWARD_MARK = "[forwarded-question v1] "
 NOT_SET_UP = "This assistant has not been set up to share anything with you. Ask your contact at the company to arrange it."
@@ -184,6 +191,10 @@ def status(conn: sqlite3.Connection) -> dict:
             out["address"] = identity().get("address", "")
         except (httpx.HTTPError, ValueError) as exc:
             out["error"] = f"Could not reach Totem ({type(exc).__name__})"
+    waiting = conn.execute("SELECT COUNT(*) AS n, MIN(created_at) AS oldest, MAX(last_error) AS why FROM totem_outbox WHERE state = 'queued'").fetchone()
+    out["outbox"] = {"waiting": waiting["n"], "oldest_seconds": int(time.time() - waiting["oldest"]) if waiting["oldest"] else 0, "last_error": waiting["why"] or "",
+                     "given_up_today": conn.execute("SELECT COUNT(*) AS n FROM totem_outbox WHERE state = 'failed' AND created_at > ?", (time.time() - 86400,)).fetchone()["n"],
+                     "answers_awaited": conn.execute("SELECT COUNT(*) AS n FROM totem_outbound WHERE late = 1 AND delivered = 0").fetchone()["n"]}
     kind = settings.totem_request_action.partition(":")[0]
     out["requests_possible"] = bool(kind) and kind in actions.enabled()
     out["peers"] = [{"name": r["name"], "address": r["totem_address"], "enabled": bool(r["enabled"]), "share_with_team": f"partner:{r['name']}",
@@ -208,31 +219,107 @@ def _ack(message_id: str) -> None:
         pass  # it will come round again and be recognised as already handled
 
 
+def _enqueue(conn: sqlite3.Connection, key: str, kind: str, path: str, payload: dict, ref: str = "") -> bool:
+    """Record an outgoing message, then try to send it. True if Totem has accepted it."""
+    conn.execute("INSERT OR IGNORE INTO totem_outbox (id, kind, path, body, ref, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                 (key, kind, path, json.dumps(payload), ref, time.time()))
+    conn.commit()
+    return _attempt(conn, key)
+
+
+def _attempt(conn: sqlite3.Connection, key: str) -> bool:
+    row = conn.execute("SELECT * FROM totem_outbox WHERE id = ?", (key,)).fetchone()
+    now = time.time()
+    if row is None or row["state"] != "queued" or row["next_attempt_at"] > now:
+        return bool(row) and row["state"] == "sent"
+    try:
+        r = _http().post(row["path"], json=json.loads(row["body"]), headers={"Idempotency-Key": key})
+        status, why, data = r.status_code, f"Totem answered {r.status_code}", (r.json().get("data") or {}) if r.status_code < 300 else {}
+    except (httpx.HTTPError, ValueError) as exc:
+        status, why, data = 0, f"could not reach Totem ({type(exc).__name__})", {}
+    if 200 <= status < 300:
+        conn.execute("UPDATE totem_outbox SET state = 'sent', attempts = attempts + 1, last_error = '' WHERE id = ?", (key,))
+        if row["kind"] == "reply":
+            conn.execute("UPDATE totem_inbound SET state = 'done' WHERE id = ?", (row["ref"],))
+            conn.commit()
+            _ack(row["ref"])  # only now: an unacknowledged message is how a lost reply gets another chance
+        elif row["kind"] == "question":
+            conversation = str(data.get("conversationId") or "")
+            conn.execute("UPDATE totem_outbound SET message_id = ?, conversation_id = ?, state = ?, last_error = ? WHERE id = ?",
+                         (str(data.get("id") or ""), conversation, "sent" if conversation else "failed",
+                          "" if conversation else "Totem did not say which conversation the question is in", row["ref"]))
+        conn.commit()
+        return True
+    if status == 403:
+        why = "they have not accepted a connection with us on Totem"  # the owner may accept later: keep trying
+    if status in (400, 401, 404, 413, 422) or now - row["created_at"] > KEEP_TRYING_HOURS * 3600:
+        conn.execute("UPDATE totem_outbox SET state = 'failed', attempts = attempts + 1, last_error = ? WHERE id = ?", (why, key))
+        if row["kind"] == "reply":
+            conn.execute("UPDATE totem_inbound SET state = 'skipped' WHERE id = ?", (row["ref"],))
+            _ack(row["ref"])
+        elif row["kind"] == "question":
+            conn.execute("UPDATE totem_outbound SET state = 'failed', last_error = ?, late = 1, late_at = COALESCE(late_at, ?) WHERE id = ?", (why, now, row["ref"]))
+        conn.commit()
+        audit.log(conn, None, "totem_delivery_abandoned", kind=row["kind"], ref=row["ref"], reason=why, attempts=row["attempts"] + 1)
+        return False
+    wait = RETRY_SECONDS[min(row["attempts"], len(RETRY_SECONDS) - 1)]
+    conn.execute("UPDATE totem_outbox SET attempts = attempts + 1, next_attempt_at = ?, last_error = ? WHERE id = ?", (now + wait, why, key))
+    if row["kind"] == "question":
+        conn.execute("UPDATE totem_outbound SET last_error = ? WHERE id = ?", (why, row["ref"]))
+    conn.commit()
+    return False
+
+
+def flush(conn: sqlite3.Connection) -> int:
+    """Send everything in the outbox that is due. Returns how many messages are still waiting."""
+    for row in conn.execute("SELECT id FROM totem_outbox WHERE state = 'queued' AND next_attempt_at <= ? ORDER BY created_at LIMIT 100", (time.time(),)).fetchall():
+        _attempt(conn, row["id"])
+    conn.execute("DELETE FROM totem_outbox WHERE state != 'queued' AND created_at < ?", (time.time() - 7 * 86400,))
+    conn.commit()
+    return conn.execute("SELECT COUNT(*) AS n FROM totem_outbox WHERE state = 'queued'").fetchone()["n"]
+
+
+def deliver_late(conn: sqlite3.Connection) -> int:
+    """Put answers that arrived after the person stopped waiting into their conversation."""
+    from . import federation
+
+    now = time.time()
+    # A question whose waiter vanished (the process restarted mid-wait) is treated as one nobody is waiting on.
+    conn.execute("UPDATE totem_outbound SET late = 1, late_at = ? WHERE late = 0 AND delivered = 0 AND created_at < datetime('now', '-2 minutes')", (now,))
+    rows = conn.execute(
+        "SELECT o.*, p.name AS partner_name FROM totem_outbound o JOIN partners p ON p.id = o.partner_id "
+        "WHERE o.late = 1 AND o.delivered = 0 AND o.late_at < ? AND (o.reply IS NOT NULL OR o.state = 'failed' OR o.expires_at < ?)",
+        (now - LATE_GRACE_SECONDS, now)).fetchall()
+    for r in rows:
+        name, quoted = r["partner_name"], "> " + r["question"][:300].replace("\n", " ")
+        if r["cb_conversation_id"] is not None and conn.execute("SELECT 1 FROM conversations WHERE id = ?", (r["cb_conversation_id"],)).fetchone():
+            sources = []
+            if r["reply"] is not None:
+                answer, _ = guardrails.redact(r["reply"][:MAX_REPLY])
+                text = f"**A late answer from {name}** to your earlier question:\n{quoted}\n\n" + federation.present(
+                    {"partner": name, "ok": True, "answer": answer, "sources": [], "flagged": guardrails.looks_like_injection(answer), "receipt": r["receipt"]})
+                sources = [{"id": None, "title": f"{name} (partner company)", "url": "", "classification": 0, "classification_label": "From a partner", "partner": name}]
+            else:
+                why = r["last_error"] or f"no answer within {KEEP_TRYING_HOURS} hours"
+                text = f"Your earlier question to {name} was not answered ({why}), and is no longer being sent:\n{quoted}"
+            conn.execute("INSERT INTO messages (conversation_id, role, content, sources) VALUES (?, 'assistant', ?, ?)",
+                         (r["cb_conversation_id"], text, json.dumps(sources)))
+            audit.log(conn, r["user_id"], "partner_answer_delivered_late", partner=name, request_id=r["id"], answered=r["reply"] is not None,
+                      conversation_id=r["cb_conversation_id"])
+        conn.execute("UPDATE totem_outbound SET delivered = 1 WHERE id = ?", (r["id"],))
+        conn.execute("UPDATE totem_outbox SET state = 'cancelled' WHERE id = ? AND state = 'queued'", (f"cb-q-{r['id']}",))
+        conn.commit()
+    return len(rows)
+
+
 def _deliver(conn: sqlite3.Connection, message_id: str, reply: str | None) -> None:
-    """Send the stored reply (same idempotency key every time), then acknowledge the message."""
+    """Send the stored reply through the outbox; the message is acknowledged once Totem has accepted the reply."""
     if reply is None:
         conn.execute("UPDATE totem_inbound SET state = 'skipped' WHERE id = ?", (message_id,))
         conn.commit()
         _ack(message_id)
         return
-    attempts = conn.execute("UPDATE totem_inbound SET attempts = attempts + 1 WHERE id = ? RETURNING attempts", (message_id,)).fetchone()["attempts"]
-    conn.commit()
-    try:
-        r = _http().post(f"/messages/{message_id}/reply", json={"content": {"type": "text", "text": reply}},
-                         headers={"Idempotency-Key": f"cb-reply-{message_id}"})
-        ok = r.status_code < 300
-        why = "" if ok else str(r.status_code)
-    except httpx.HTTPError as exc:
-        ok, why = False, type(exc).__name__
-    if ok:
-        conn.execute("UPDATE totem_inbound SET state = 'done' WHERE id = ?", (message_id,))
-        conn.commit()
-        _ack(message_id)  # only now: an unacknowledged message is how a lost reply gets another chance
-    elif attempts >= MAX_SEND_ATTEMPTS:
-        conn.execute("UPDATE totem_inbound SET state = 'skipped' WHERE id = ?", (message_id,))
-        conn.commit()
-        audit.log(conn, None, "totem_reply_abandoned", message_id=message_id, reason=why)
-        _ack(message_id)
+    _enqueue(conn, f"cb-reply-{message_id}", "reply", f"/messages/{message_id}/reply", {"content": {"type": "text", "text": reply}}, ref=message_id)
 
 
 def _request(conn: sqlite3.Connection, partner: sqlite3.Row, msg: dict, title: str, body: str) -> str:
@@ -298,7 +385,10 @@ def _forward(conn: sqlite3.Connection, partner: sqlite3.Row, msg: dict, question
     for target in targets:
         if target["id"] == partner["id"] or _key_of(target) in path or federation._breaker_open(target["id"]):
             continue  # never back to the asker, never to a company the question has already been through
-        out = exchange(conn, target, _wrap(origin, path, question), str(uuid.uuid4()), deadline, nested=True)
+        # The id depends only on the question and the target, so answering this message again after a crash
+        # re-uses the same forwarded question (and its answer, if it came) instead of sending a second one.
+        rid = hashlib.sha256(f"{origin}:{_key_of(target)}".encode()).hexdigest()[:32]
+        out = exchange(conn, target, _wrap(origin, path, question), rid, deadline, nested=True)
         federation._breaker_record(target["id"], out["ok"])
         # Passed on only if they say they found something AND signed for it: we will be answerable for relaying it.
         usable = out["ok"] and out.get("found") is True and out.get("receipt") == "verified"
@@ -412,11 +502,7 @@ def _handle(conn: sqlite3.Connection, msg: dict, replies_only: bool = False) -> 
             audit.log(conn, None, "totem_followup", sender=msg["sender"][:120], message_id=msg["id"], receipt=status,
                       text=guardrails.redact(text[:300])[0])
         if ack:
-            try:
-                _http().post(f"/messages/{msg['id']}/reply", json={"content": {"type": "text", "text": ack}},
-                             headers={"Idempotency-Key": f"cb-ack-{msg['id']}"})
-            except httpx.HTTPError:
-                pass  # they keep an unacknowledged receipt; ours is stored either way
+            _enqueue(conn, f"cb-ack-{msg['id']}", "ack", f"/messages/{msg['id']}/reply", {"content": {"type": "text", "text": ack}})
         _ack(msg["id"])
         return
     if replies_only:
@@ -448,26 +534,32 @@ def _handle(conn: sqlite3.Connection, msg: dict, replies_only: bool = False) -> 
 
 
 def poll_once(conn: sqlite3.Connection, replies_only: bool = False) -> int:
-    """Read the inbox once and handle everything waiting. Returns how many messages were looked at."""
+    """Send what is waiting, read the inbox once and handle everything in it. Returns how many messages were looked at."""
     with _lock:
-        identity()
         seen, cursor = 0, None
-        for _ in range(5):
-            r = _http().get("/messages", params={"direction": "inbound", "unread": "true", "limit": 50, **({"cursor": cursor} if cursor else {})})
-            r.raise_for_status()
-            page = r.json()
-            for raw in page.get("data") or []:
-                seen += 1
-                try:
-                    _handle(conn, parse(raw), replies_only)
-                except Exception:
-                    log.exception("Could not handle a Totem message")
-            cursor = page.get("nextCursor")
-            if not cursor:
-                break
-        conn.execute("DELETE FROM totem_inbound WHERE received_at < datetime('now', '-7 days')")
-        conn.execute("DELETE FROM totem_outbound WHERE created_at < datetime('now', '-7 days')")
-        conn.commit()
+        try:
+            flush(conn)
+            identity()
+            for _ in range(5):
+                r = _http().get("/messages", params={"direction": "inbound", "unread": "true", "limit": 50, **({"cursor": cursor} if cursor else {})})
+                r.raise_for_status()
+                page = r.json()
+                for raw in page.get("data") or []:
+                    seen += 1
+                    try:
+                        _handle(conn, parse(raw), replies_only)
+                    except Exception:
+                        log.exception("Could not handle a Totem message")
+                cursor = page.get("nextCursor")
+                if not cursor:
+                    break
+        finally:
+            # Even when the network cannot be reached: people are told about late answers and questions given up on.
+            if not replies_only:
+                deliver_late(conn)
+            conn.execute("DELETE FROM totem_inbound WHERE received_at < datetime('now', '-7 days')")
+            conn.execute("DELETE FROM totem_outbound WHERE created_at < datetime('now', '-7 days')")
+            conn.commit()
         return seen
 
 
@@ -513,55 +605,67 @@ def action_decided(conn: sqlite3.Connection, action: dict) -> None:
     if partner is not None:
         message += receipts.TRAILER + receipts.issue(conn, partner, "request_decided", row["id"], answer=message, outcome=action["status"],
                                                      reference=f"R{action['id']}")
-    try:
-        _http().post(f"/messages/{row['id']}/reply", json={"content": {"type": "text", "text": message}},
-                     headers={"Idempotency-Key": f"cb-outcome-{action['id']}-{action['status']}"})
-    except httpx.HTTPError:
-        log.warning("Could not tell the partner the outcome of request %s", action["id"])
+    _enqueue(conn, f"cb-outcome-{action['id']}-{action['status']}", "outcome", f"/messages/{row['id']}/reply",
+             {"content": {"type": "text", "text": message}})
     audit.log(conn, None, "totem_request_outcome_sent", action_id=action["id"], outcome=action["status"])
 
 
 # ---------------------------------------------------------------- sending
 
-def exchange(conn: sqlite3.Connection, partner: sqlite3.Row, question: str, request_id: str, deadline: float, nested: bool = False) -> dict:
-    """Send one (already checked and redacted) question to a partner over Totem and wait for the reply."""
+def exchange(conn: sqlite3.Connection, partner: sqlite3.Row, question: str, request_id: str, deadline: float, nested: bool = False,
+             user_id: int | None = None, conversation_id: int | None = None) -> dict:
+    """Send one (already checked and redacted) question to a partner over Totem and wait for the reply.
+
+    The question is stored before it is sent. If the reply is not back by the deadline and there is a
+    conversation to put it in, the result says "pending": delivery carries on in the background and the
+    answer is added to that conversation when it arrives."""
     if not enabled():
         return {"ok": False, "error": "Totem is not set up here", "attempts": 0}
-    sent, attempts, error = None, 0, "no attempt made"
-    while attempts < 3 and time.monotonic() < deadline:
-        if attempts:
-            time.sleep(min(0.3 * attempts, max(0.0, deadline - time.monotonic())))
-        attempts += 1
-        try:
-            r = _http().post("/messages", json={"to": partner["totem_address"], "content": {"type": "text", "text": question}},
-                             headers={"Idempotency-Key": f"cb-q-{request_id}"})
-        except httpx.HTTPError as exc:
-            error = f"could not reach Totem ({type(exc).__name__})"
-            continue
-        if r.status_code == 403:
-            return {"ok": False, "error": "they have not accepted a connection with us on Totem", "attempts": attempts}
-        if r.status_code >= 300:
-            error = f"Totem answered with an error ({r.status_code})"
-            if r.status_code < 500 and r.status_code != 429:
-                break
-            continue
-        sent = (r.json().get("data") or {})
-        break
-    conversation = str((sent or {}).get("conversationId") or "")
-    if not conversation:
-        return {"ok": False, "error": error if sent is None else "Totem did not say which conversation the question is in", "attempts": attempts}
-    conn.execute("INSERT INTO totem_outbound (id, partner_id, message_id, conversation_id, question_sha256) VALUES (?, ?, ?, ?, ?)",
-                 (request_id, partner["id"], str(sent.get("id") or ""), conversation, receipts.digest(question)))
+    key = f"cb-q-{request_id}"
+    if conn.execute("SELECT 1 FROM totem_outbound WHERE id = ?", (request_id,)).fetchone():
+        # Asked before (a forwarded question being re-answered after a crash): pick it up where it was.
+        conn.execute("UPDATE totem_outbound SET late = 0, delivered = 0 WHERE id = ?", (request_id,))
+        conn.execute("UPDATE totem_outbox SET state = 'queued', next_attempt_at = 0 WHERE id = ? AND state = 'cancelled'", (key,))
+    else:
+        conn.execute("INSERT INTO totem_outbound (id, partner_id, conversation_id, question_sha256, question, user_id, cb_conversation_id, expires_at) "
+                     "VALUES (?, ?, '', ?, ?, ?, ?, ?)", (request_id, partner["id"], receipts.digest(question), question, user_id, conversation_id,
+                                                         time.time() + KEEP_TRYING_HOURS * 3600))
     conn.commit()
-    while time.monotonic() < deadline:
+    _enqueue(conn, key, "question", "/messages", {"to": partner["totem_address"], "content": {"type": "text", "text": question}}, ref=request_id)
+
+    def state() -> sqlite3.Row:
+        return conn.execute("SELECT o.reply, o.receipt, o.receipt_id, o.found, o.state, o.last_error, COALESCE(b.attempts, 0) AS attempts "
+                            "FROM totem_outbound o LEFT JOIN totem_outbox b ON b.id = ? WHERE o.id = ?", (key, request_id)).fetchone()
+
+    def answered(got: sqlite3.Row) -> dict:
+        conn.execute("UPDATE totem_outbound SET delivered = 1 WHERE id = ?", (request_id,))
+        conn.commit()
+        return {"ok": True, "answer": got["reply"], "attempts": got["attempts"], "receipt": got["receipt"], "receipt_id": got["receipt_id"],
+                "found": None if got["found"] is None else bool(got["found"])}
+
+    while True:
+        got = state()
+        if got["reply"] is not None:
+            return answered(got)
+        if got["state"] == "failed" or time.monotonic() >= deadline:
+            break
         if _worker is None or nested:  # no background reader, or we ARE the reader (forwarding mid-answer): look ourselves
             try:
                 poll_once(conn, replies_only=nested)
-            except (httpx.HTTPError, ValueError):
-                pass
-        got = conn.execute("SELECT reply, receipt, receipt_id, found FROM totem_outbound WHERE id = ?", (request_id,)).fetchone()
-        if got["reply"] is not None:
-            return {"ok": True, "answer": got["reply"], "attempts": attempts, "receipt": got["receipt"], "receipt_id": got["receipt_id"],
-                    "found": None if got["found"] is None else bool(got["found"])}
+            except Exception:  # the network cannot be read right now; the question may still be waiting to go
+                with _lock:
+                    _attempt(conn, key)
         time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
-    return {"ok": False, "error": "they did not reply in time", "attempts": attempts}
+    # Stop waiting. Claiming "late" and checking for a reply is one statement, so an answer cannot slip between the two.
+    if not conn.execute("UPDATE totem_outbound SET late = 1, late_at = ? WHERE id = ? AND reply IS NULL", (time.time(), request_id)).rowcount:
+        return answered(state())
+    conn.commit()
+    got = state()
+    error = got["last_error"] or ("they did not reply in time" if got["state"] == "sent" else "the question has not been sent yet")
+    if got["state"] != "failed" and conversation_id is not None:
+        return {"ok": False, "pending": True, "sent": got["state"] == "sent", "error": error, "attempts": got["attempts"]}
+    # Nobody to deliver a late answer to: stop trying.
+    conn.execute("UPDATE totem_outbound SET delivered = 1 WHERE id = ?", (request_id,))
+    conn.execute("UPDATE totem_outbox SET state = 'cancelled' WHERE id = ? AND state = 'queued'", (key,))
+    conn.commit()
+    return {"ok": False, "error": error, "attempts": got["attempts"]}

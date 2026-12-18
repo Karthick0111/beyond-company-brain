@@ -176,6 +176,7 @@
       <div class="card"><h3 style="margin-top:0">Partner companies <span class="notice" id="fedNote"></span></h3>
         <table><thead><tr><th>Company</th><th>Address</th><th>May receive up to</th><th>Shared documents</th><th>Status</th></tr></thead><tbody id="partnerRows"></tbody></table></div>
       <div class="card"><h3 style="margin-top:0">Totem network <span class="notice" id="totemNote"></span></h3>
+      <p class="notice" id="totemOutbox" role="status"></p>
         <p class="sub">Totem decides who may message this assistant. This list decides what each of them may learn or ask for: an address that is not listed here is told nothing.</p>
         <table><thead><tr><th>Company</th><th>Totem address</th><th>May receive up to</th><th>Shared documents</th><th>Approves their requests</th><th>Forwarding</th><th>Signed receipts</th><th>Status</th><th></th></tr></thead><tbody id="totemRows"></tbody></table>
         <form id="totemForm" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
@@ -298,8 +299,22 @@ async function send(text) {
     const isNew = state.conv === null; state.conv = r.conversation_id;
     addMessage({ role: "assistant", id: r.message_id, content: r.answer, sources: r.sources, note: r.note, redacted: r.redacted, actions: r.actions });
     if (isNew) loadConvs();
+    if (r.pending_partner) watchLate(r.conversation_id);
   } catch (e) { pending.textContent = e.message; }
   $("send").disabled = false; $("msg").focus();
+}
+
+// A partner had not answered when the reply was shown: look for their answer for a while and add it when it lands.
+async function watchLate(conv) {
+  let known = null;
+  for (let i = 0; i < 120 && state.conv === conv; i++) {
+    try {
+      const msgs = await api("/api/conversations/" + conv);
+      if (known !== null && state.conv === conv) msgs.filter((m) => m.id > known && m.role === "assistant").forEach((m) => addMessage(m));
+      known = msgs.length ? msgs[msgs.length - 1].id : 0;
+    } catch (e) { return; }
+    await new Promise((r) => setTimeout(r, 5000));
+  }
 }
 
 async function loadConvs() {
@@ -359,6 +374,9 @@ async function loadTotem() {
   try { t = await api("/api/admin/totem"); } catch (err) { $("totemNote").textContent = err.message; return; }
   $("totemNote").textContent = !t.enabled ? "Off. Set CB_TOTEM_API_KEY to connect (see README)."
     : t.error ? `${t.error} at ${t.base_url}.` : `Connected as ${t.address} at ${t.base_url}.`;
+  const o = t.outbox, mins = (s) => s < 90 ? `${s} seconds` : `${Math.round(s / 60)} minutes`;
+  $("totemOutbox").textContent = !o || !t.enabled ? "" : (o.waiting ? `Delivery: ${o.waiting} message(s) waiting to be sent, the oldest for ${mins(o.oldest_seconds)}${o.last_error ? " (" + o.last_error + ")" : ""}; retried automatically for up to 24 hours.` : "Delivery: nothing waiting to be sent.")
+    + (o.answers_awaited ? ` ${o.answers_awaited} answer(s) still awaited from partners.` : "") + (o.given_up_today ? ` ${o.given_up_today} message(s) given up on in the last day (see the audit log).` : "");
   const approver = (p) => !p.contact ? "Nobody: requests are refused" : t.requests_possible ? esc(p.contact) : `${esc(p.contact)} <span class="notice">(requests are off: set CB_TOTEM_REQUEST_ACTION)</span>`;
   $("totemRows").innerHTML = t.peers.map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(p.address)}</td><td>${esc(p.max_classification_label)}</td>
     <td>${p.shared_documents} <span class="notice">(share with team ${esc(p.share_with_team)})</span></td><td>${approver(p)}</td>

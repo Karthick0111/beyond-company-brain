@@ -38,6 +38,7 @@ class Hub:
         self.lose_reply_response = 0             # next N reply calls are SAVED but answer 503 (client must not duplicate)
         self.auto_reply: dict[str, object] = {}  # address -> fn(text) -> reply text, played by the hub itself
         self.sends = 0
+        self.down = False                        # every network call answers 503
 
     def add_agent(self, name: str, key: str | None = None) -> str:
         key = key or f"tn_test_{name}"
@@ -75,6 +76,23 @@ def make_app(hub: Hub | None = None) -> FastAPI:
     app = FastAPI()
     app.state.hub = hub
     base = "/api/v1/network"
+
+    @app.middleware("http")
+    async def outage(request: Request, call_next):
+        if hub.down and request.url.path.startswith(base):
+            return error(503, "UNAVAILABLE", "the network is down")
+        return await call_next(request)
+
+    @app.post("/_control")
+    async def control(request: Request):
+        """Demo/test switch, loopback only: {"down": true|false}."""
+        hub.down = bool((await request.json()).get("down"))
+        return {"down": hub.down}
+
+    @app.get("/_control")
+    def view():
+        return {"down": hub.down, "messages": [{"from": m["from"], "to": m["to"], "reply": bool(m["inReplyTo"]), "text": m["content"]["text"][:200]}
+                                               for m in hub.messages]}
 
     def who(authorization: str | None):
         scheme, _, key = (authorization or "").partition(" ")

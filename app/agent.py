@@ -123,6 +123,7 @@ class AgentResult:
     tool_calls: list[dict] = field(default_factory=list)
     retrieved_doc_ids: list[int] = field(default_factory=list)
     proposed_actions: list[int] = field(default_factory=list)
+    pending: bool = False    # a partner has not answered yet; the answer will be added to the conversation later
     confident: bool = False  # at least one passage was a strong match (or a document was opened)
     redactions: list[str] = field(default_factory=list)
     note: str = ""
@@ -131,8 +132,9 @@ class AgentResult:
 class ToolContext:
     """Runs tools on behalf of one user for one turn, and records what was touched."""
 
-    def __init__(self, conn: sqlite3.Connection, p: Principal, taint: int = 0):
+    def __init__(self, conn: sqlite3.Connection, p: Principal, taint: int = 0, conversation_id: int | None = None):
         self.conn = conn
+        self.conversation_id = conversation_id
         self.p = p
         self.taint = taint
         self.retrieved: dict[int, dict] = {}
@@ -212,7 +214,7 @@ class ToolContext:
         if name == "ask_partner":
             if self.p.partner_id is not None:
                 raise ValueError("not available")
-            result = federation.ask(self.conn, self.p, str(args["partner"]), str(args["question"]), self.taint)
+            result = federation.ask(self.conn, self.p, str(args["partner"]), str(args["question"]), self.taint, self.conversation_id)
             self.partner_replies.append(result)
             if not result["ok"]:
                 return result["error"]
@@ -351,6 +353,7 @@ def _finish(ctx: ToolContext, answer: str, mode: str, note: str = "") -> AgentRe
         retrieved_doc_ids=sorted(ctx.retrieved),
         proposed_actions=list(ctx.proposed),
         confident=ctx.strong,
+        pending=any(r.get("pending") for r in ctx.partner_replies),
         redactions=redactions,
         note=note,
     )
@@ -393,14 +396,15 @@ def run_turn(
     history: list[dict],
     message: str,
     taint: int = 0,
+    conversation_id: int | None = None,
 ) -> AgentResult:
     """Answer one user message. `history` is prior plain-text turns of this user's conversation."""
-    ctx = ToolContext(conn, p, taint)
+    ctx = ToolContext(conn, p, taint, conversation_id)
     partner_names = [r["name"] for r in federation.partners(conn)] if (federation.enabled() or totem.enabled()) and p.partner_id is None else []
     direct = _AT.match(message)
     if direct and direct.group(1).lower() in partner_names:
         # "@partner question": the person explicitly asked for this to go to the other company.
-        result = federation.ask(conn, p, direct.group(1), direct.group(2), taint)
+        result = federation.ask(conn, p, direct.group(1), direct.group(2), taint, conversation_id)
         ctx.partner_replies.append(result)
         ctx.calls.append({"tool": "ask_partner", "input": {"partner": result["partner"], "question": direct.group(2)}, "ok": result["ok"]})
         return _finish(ctx, federation.present(result), "partner")
