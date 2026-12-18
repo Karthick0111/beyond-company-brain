@@ -417,6 +417,42 @@ plain URLs you must serve over HTTPS yourself; there is no key rotation or disco
   assistant. It compares the results with a second, independent implementation of the access
   rules in `app/explain.py` and exits non-zero on any disagreement.
 
+## Slack and Teams bots
+
+People can ask Company Brain from a private chat in Slack or Microsoft Teams. Both bots use the
+same code path as the web app, so access rules, redaction, the audit log and rate limits are
+identical.
+
+- **Private chats only.** An answer is built from what the asker may read, so the bots never
+  answer in a channel or group chat; there they reply "message me directly".
+- **Who is asking** comes from the platform, never from the message. The person's email is
+  matched to an active Company Brain account. Guests, other workspaces or tenants, and
+  unknown emails get no answers.
+- **Every request is authenticated first:** Slack by its request signature, Teams by the Bot
+  Framework's signed token (issuer, audience, signing key and reply address are all checked).
+- Send `new` to start a fresh conversation.
+
+**Slack bot setup**
+
+1. Create a Slack app (it can be the connector's app). Bot scopes: `chat:write`, `im:history`,
+   `users:read`, `users:read.email`. Turn on the Messages tab under App Home.
+2. Under Event Subscriptions set the Request URL to `<your URL>/api/slack/events` and subscribe
+   to the bot event `message.im`.
+3. Set `CB_SLACK_BOT_TOKEN`, `CB_SLACK_SIGNING_SECRET` (Basic Information) and `CB_SLACK_TEAM_ID`
+   (your workspace id, starts with `T`).
+
+**Teams bot setup**
+
+1. Create an Azure Bot resource (single tenant), add the Microsoft Teams channel, and set its
+   messaging endpoint to `<your URL>/api/teams/messages`.
+2. On the bot's app registration create a client secret and grant the Microsoft Graph
+   application permission `User.Read.All` with admin consent (used to look up the asker's email).
+3. Set `CB_TEAMS_BOT_APP_ID`, `CB_TEAMS_BOT_APP_SECRET` and `CB_TEAMS_BOT_TENANT_ID`, then
+   install the bot in Teams with an app package that points at the bot's app id.
+
+Both bots need Company Brain reachable from the internet over HTTPS. They have been tested
+against simulated Slack and Bot Framework services only.
+
 ## Responsible AI
 
 | Risk | What the app does |
@@ -436,6 +472,8 @@ plain URLs you must serve over HTTPS yourself; there is no key rotation or disco
 app/access.py      the access rule, as a SQL predicate
 app/knowledge.py   ingest + permission-filtered hybrid search (keyword + semantic)
 app/embeddings.py  local embedding and reranking models
+app/chat.py        one chat turn, shared by the web app and the bots
+app/bots.py        Slack and Microsoft Teams bots (private chats only)
 app/federation.py  signed question exchange with partner companies
 app/explain.py     independent access rules: admin access check and leak-test oracle
 app/leakcheck.py   every person x every document leak test

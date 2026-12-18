@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import agent, audit, db, federation, guardrails, knowledge, memory, security, seed, sso, sync
+from . import agent, audit, bots, chat as chat_mod, db, federation, guardrails, knowledge, memory, security, seed, sso, sync
 from .access import CLASSIFICATIONS, Principal, label, load_principal
 from .config import settings
 
@@ -92,19 +92,6 @@ def admin_user(p: Principal = Depends(current_user)) -> Principal:
     if not p.is_admin:
         raise HTTPException(403, "Administrators only")
     return p
-
-
-_hits: dict[int, deque] = defaultdict(deque)
-
-
-def _rate_limit(user_id: int) -> None:
-    now = time.monotonic()
-    window = _hits[user_id]
-    while window and now - window[0] > 60:
-        window.popleft()
-    if len(window) >= settings.rate_limit_per_minute:
-        raise HTTPException(429, "Too many messages. Please wait a minute.")
-    window.append(now)
 
 
 _login_failures: dict[str, deque] = defaultdict(deque)
@@ -218,69 +205,10 @@ class ChatIn(BaseModel):
 
 @app.post("/api/chat")
 def chat(body: ChatIn, p: Principal = Depends(current_user), conn: sqlite3.Connection = Depends(get_conn)):
-    _rate_limit(p.id)
-    text = body.message.strip()
-    if not text:
-        raise HTTPException(400, "Message is empty")
-    if len(text) > settings.max_message_chars:
-        raise HTTPException(400, f"Message is too long (limit {settings.max_message_chars} characters)")
-    # Strip secrets before the text is sent to the model or stored.
-    text, input_redactions = guardrails.redact(text)
-
-    if body.conversation_id is None:
-        cur = conn.execute("INSERT INTO conversations (user_id, title) VALUES (?, ?)", (p.id, text[:80]))
-        conv_id, taint = cur.lastrowid, 0
-    else:
-        conv = conn.execute(
-            "SELECT id, taint FROM conversations WHERE id = ? AND user_id = ?", (body.conversation_id, p.id)
-        ).fetchone()
-        if conv is None:
-            raise HTTPException(404, "Conversation not found")
-        conv_id, taint = conv["id"], conv["taint"]
-
-    history = [
-        dict(r)
-        for r in conn.execute(
-            "SELECT role, content FROM messages WHERE conversation_id = ? ORDER BY id", (conv_id,)
-        )
-    ]
-    started = time.monotonic()
-    result = agent.run_turn(conn, p, history, text, taint)
-    seconds = round(time.monotonic() - started, 3)
-
-    conn.execute("INSERT INTO messages (conversation_id, role, content) VALUES (?, 'user', ?)", (conv_id, text))
-    cur = conn.execute(
-        "INSERT INTO messages (conversation_id, role, content, sources) VALUES (?, 'assistant', ?, ?)",
-        (conv_id, result.answer, json.dumps(result.sources)),
-    )
-    message_id = cur.lastrowid
-    conn.execute("UPDATE conversations SET taint = ? WHERE id = ?", (result.taint, conv_id))
-    conn.commit()
-    audit.log(
-        conn,
-        p.id,
-        "chat",
-        conversation_id=conv_id,
-        message_id=message_id,
-        question=text[:500],
-        mode=result.mode,
-        note=result.note,
-        seconds=seconds,
-        tool_calls=result.tool_calls,
-        documents_used=result.retrieved_doc_ids,
-        documents_cited=[s["id"] for s in result.sources],
-        input_redactions=input_redactions,
-        output_redactions=result.redactions,
-    )
-    return {
-        "conversation_id": conv_id,
-        "message_id": message_id,
-        "answer": result.answer,
-        "sources": result.sources,
-        "mode": result.mode,
-        "note": result.note if result.mode == "offline" else "",
-        "redacted": sorted(set(input_redactions + result.redactions)),
-    }
+    try:
+        return chat_mod.handle(conn, p, body.message, body.conversation_id)
+    except chat_mod.ChatError as exc:
+        raise HTTPException(exc.status, exc.message)
 
 
 @app.get("/api/conversations")
@@ -594,6 +522,37 @@ def admin_sync(name: str, p: Principal = Depends(admin_user), conn: sqlite3.Conn
     audit.log(conn, p.id, "connector_sync_requested", connector=name)
     sync.start_in_background(name)
     return {"started": True}
+
+
+@app.post("/api/slack/events")
+async def slack_events(request: Request):
+    raw = await request.body()
+    if not bots.slack_enabled() or len(raw) > 200_000 or not bots.slack_verify(
+            raw, request.headers.get("X-Slack-Request-Timestamp", ""), request.headers.get("X-Slack-Signature", "")):
+        raise HTTPException(401, "Not authenticated")
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        raise HTTPException(400, "Malformed request")
+    if payload.get("type") == "url_verification":
+        return {"challenge": str(payload.get("challenge", ""))}
+    # Acknowledge now; the answer is posted afterwards. Redeliveries are dropped by event id.
+    await run_in_threadpool(bots.slack_event, payload)
+    return {"ok": True}
+
+
+@app.post("/api/teams/messages")
+async def teams_messages(request: Request):
+    raw = await request.body()
+    try:
+        activity = json.loads(raw) if len(raw) <= 200_000 else None
+    except ValueError:
+        activity = None
+    if not bots.teams_enabled() or not isinstance(activity, dict) or not await run_in_threadpool(
+            bots.teams_verify, request.headers.get("Authorization", ""), activity):
+        raise HTTPException(401, "Not authenticated")
+    await run_in_threadpool(bots.teams_activity, activity)
+    return Response(status_code=202)
 
 
 class PartnerIn(BaseModel):

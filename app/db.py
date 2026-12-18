@@ -138,6 +138,18 @@ CREATE TABLE IF NOT EXISTS federation_requests (
     received_at TEXT NOT NULL DEFAULT (datetime('now')),
     response    TEXT
 );
+-- Which Company Brain conversation a Slack or Teams private chat continues.
+CREATE TABLE IF NOT EXISTS bot_chats (
+    platform        TEXT NOT NULL,
+    chat_id         TEXT NOT NULL,
+    conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    PRIMARY KEY (platform, chat_id)
+);
+-- Event ids already handled, so a redelivered message is answered once.
+CREATE TABLE IF NOT EXISTS bot_events (
+    id          TEXT PRIMARY KEY,
+    received_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 CREATE TABLE IF NOT EXISTS feedback (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,

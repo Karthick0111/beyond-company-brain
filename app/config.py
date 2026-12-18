@@ -115,6 +115,11 @@ class Settings:
     notion_classification: int
     notion_version: str
     slack_bot_token: str
+    slack_signing_secret: str  # bot: verifies that events really come from Slack
+    slack_team_id: str         # bot: the one workspace it serves
+    teams_bot_app_id: str
+    teams_bot_app_secret: str
+    teams_bot_tenant_id: str
     slack_channels: tuple[str, ...]
     slack_lookback_days: int
     slack_classification: int
@@ -217,6 +222,11 @@ class Settings:
             notion_classification=int(os.environ.get("CB_NOTION_CLASSIFICATION", "1")),
             notion_version=os.environ.get("CB_NOTION_VERSION", "2022-06-28"),
             slack_bot_token=os.environ.get("CB_SLACK_BOT_TOKEN", ""),
+            slack_signing_secret=os.environ.get("CB_SLACK_SIGNING_SECRET", ""),
+            slack_team_id=os.environ.get("CB_SLACK_TEAM_ID", "").strip(),
+            teams_bot_app_id=os.environ.get("CB_TEAMS_BOT_APP_ID", "").strip(),
+            teams_bot_app_secret=os.environ.get("CB_TEAMS_BOT_APP_SECRET", ""),
+            teams_bot_tenant_id=os.environ.get("CB_TEAMS_BOT_TENANT_ID", "").strip(),
             slack_channels=_list("CB_SLACK_CHANNELS"),
             slack_lookback_days=int(os.environ.get("CB_SLACK_LOOKBACK_DAYS", "30")),
             slack_classification=int(os.environ.get("CB_SLACK_CLASSIFICATION", "1")),

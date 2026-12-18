@@ -20,6 +20,11 @@ os.environ.update(
     CB_OIDC_ROLE_CLAIM="job_role",
     CB_SYNC_INTERVAL_MINUTES="0",
     CB_FEDERATION_NAME="acme",
+    CB_SLACK_SIGNING_SECRET="test-signing-secret",
+    CB_SLACK_TEAM_ID="T-ACME",
+    CB_TEAMS_BOT_APP_ID="bot-app-id",
+    CB_TEAMS_BOT_APP_SECRET="test-bot-secret",
+    CB_TEAMS_BOT_TENANT_ID="tenant-acme",
     CB_FEDERATION_TIMEOUT_S="3",
 )
 
