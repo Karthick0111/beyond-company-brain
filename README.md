@@ -43,6 +43,26 @@ Several products do the company-brain half. The beyond half is what is new here;
 [Help from similar companies](#help-from-similar-companies-anonymous). It has been run between
 simulated companies on a stand-in for Totem, not yet on Totem itself.
 
+## Screenshots
+
+The same question, two people. An HR manager asks about salary bands and gets the
+Confidential salary document:
+
+![An HR manager asks about salary bands and the answer includes the Salary Bands document](docs/screenshots/hr-manager-salary-bands.jpg)
+
+A sales rep asks the same thing and that document is simply not there for them:
+
+![A sales rep asks about salary bands and the Salary Bands document is absent](docs/screenshots/sales-rep-salary-bands.jpg)
+
+The administrator's view of the part that goes beyond the company: the setup used to find
+similar companies, and a warning from three of them waiting for review:
+
+![Admin screen showing the company's setup profile and a warning from similar companies with a fix and its track record](docs/screenshots/admin-warnings-from-similar-companies.jpg)
+
+These were taken from the sample company running locally without Claude credentials, so the
+chat shows quoted passages (search-only mode) rather than a written answer. The warning and
+setup rows in the admin screenshot are sample data entered for the picture.
+
 ## Run it
 
 ```bash
