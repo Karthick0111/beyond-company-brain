@@ -70,7 +70,9 @@ counts against the partner. If none of those hosts can be reached, that is recor
 (`network_check_all_unreachable` in the audit log, at most once every ten minutes) and the
 Admin screen shows a warning on the Partner companies card until one is reachable again:
 either our network really was down, or the hosts are wrong and a dead partner would never be
-paused. The card lists the hosts and has a button that tests each one.
+paused. The card lists the hosts and has a button that tests each one. If email is set up
+(`CB_SMTP_HOST`, `CB_SMTP_FROM`), administrators are also emailed once when the warning
+appears, and again only if it clears and comes back.
 
 ## How I know it works
 

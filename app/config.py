@@ -50,6 +50,13 @@ class Settings:
     federation_name: str  # this company's name to partner companies; empty = federation off
     federation_timeout_s: float
     federation_breaker_cooldown_s: float
+    smtp_host: str
+    smtp_port: int
+    smtp_security: str  # starttls | ssl | none
+    smtp_username: str
+    smtp_password: str
+    smtp_from: str
+    alert_emails: tuple[str, ...]  # who gets operational alerts; empty = every active administrator
     network_check_hosts: tuple[str, ...]  # host[:port] entries used only to tell "our network is down" from "a partner is down"
     federation_inbound_per_minute: int
     demo_password: str
@@ -171,6 +178,13 @@ class Settings:
             federation_name=os.environ.get("CB_FEDERATION_NAME", "").strip().lower(),
             federation_timeout_s=float(os.environ.get("CB_FEDERATION_TIMEOUT_S", "10")),
             federation_breaker_cooldown_s=float(os.environ.get("CB_FEDERATION_BREAKER_COOLDOWN_S", "30")),
+            smtp_host=os.environ.get("CB_SMTP_HOST", "").strip(),
+            smtp_port=int(os.environ.get("CB_SMTP_PORT", "587")),
+            smtp_security=os.environ.get("CB_SMTP_SECURITY", "starttls").strip().lower(),
+            smtp_username=os.environ.get("CB_SMTP_USERNAME", ""),
+            smtp_password=os.environ.get("CB_SMTP_PASSWORD", ""),
+            smtp_from=os.environ.get("CB_SMTP_FROM", "").strip(),
+            alert_emails=tuple(e.strip().lower() for e in os.environ.get("CB_ALERT_EMAILS", "").split(",") if e.strip()),
             network_check_hosts=tuple(h.strip() for h in os.environ.get("CB_NETWORK_CHECK_HOSTS", "").split(",") if h.strip()),
             federation_inbound_per_minute=int(os.environ.get("CB_FEDERATION_INBOUND_PER_MIN", "30")),
             demo_password=os.environ.get("CB_DEMO_PASSWORD", ""),

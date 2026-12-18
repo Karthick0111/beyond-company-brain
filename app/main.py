@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import actions, agent, audit, bots, receipts, totem, chat as chat_mod, db, federation, guardrails, knowledge, memory, security, seed, sso, sync
+from . import actions, agent, audit, bots, mailer, receipts, totem, chat as chat_mod, db, federation, guardrails, knowledge, memory, security, seed, sso, sync
 from .access import CLASSIFICATIONS, Principal, label, load_principal
 from .config import settings
 
@@ -48,7 +48,9 @@ async def lifespan(_: FastAPI):
         threading.Thread(target=_backfill_vectors, daemon=True, name="embed-backfill").start()
     sync.start_scheduler()
     totem.start_worker()
+    mailer.start_worker()
     yield
+    mailer.stop_worker()
     totem.stop_worker()
     sync.stop_scheduler()
 
@@ -618,6 +620,7 @@ def admin_federation(_: Principal = Depends(admin_user), conn: sqlite3.Connectio
         "name": settings.federation_name,
         "public_key": federation.public_key(conn) if federation.enabled() else "",
         "network_check": federation.network_check_status(conn),
+        "alerts": mailer.status(conn),
         "partners": [
             {"name": r["name"], "base_url": r["base_url"], "enabled": bool(r["enabled"]), "share_with_team": f"partner:{r['name']}",
              "max_classification_label": label(r["max_classification"]), "outbound_max_label": label(r["outbound_max_taint"]),
@@ -625,6 +628,20 @@ def admin_federation(_: Principal = Depends(admin_user), conn: sqlite3.Connectio
             for r in federation.partners(conn, only_enabled=False)
         ],
     }
+
+
+@app.post("/api/admin/alerts/test")
+def admin_alert_test(p: Principal = Depends(admin_user), conn: sqlite3.Connection = Depends(get_conn)):
+    """Send a test alert to the administrator who asked, and say whether the mail server took it."""
+    if not mailer.enabled():
+        raise HTTPException(400, "Email alerts are off: set CB_SMTP_HOST and CB_SMTP_FROM")
+    try:
+        mailer.deliver([p.email], "[Company Brain] Test alert", f"This is a test alert from Company Brain at {settings.company_name}. Email alerts are working.")
+    except Exception as exc:
+        audit.log(conn, p.id, "admin_alert_test", ok=False)
+        raise HTTPException(502, f"The mail server did not accept it ({type(exc).__name__}: {str(exc)[:160]})")
+    audit.log(conn, p.id, "admin_alert_test", ok=True)
+    return {"sent_to": p.email}
 
 
 @app.post("/api/admin/network-check")

@@ -177,7 +177,9 @@
         <table><thead><tr><th>Company</th><th>Address</th><th>May receive up to</th><th>Shared documents</th><th>Status</th></tr></thead><tbody id="partnerRows"></tbody></table>
         <p class="error" id="netCheckWarn" role="alert" style="min-height:0"></p>
         <p class="notice" id="netCheckNote"></p>
-        <button id="netCheckRun" type="button">Test these hosts now</button> <span class="notice" id="netCheckResult" role="status"></span></div>
+        <button id="netCheckRun" type="button">Test these hosts now</button> <span class="notice" id="netCheckResult" role="status"></span>
+        <p class="notice" id="alertNote"></p>
+        <button id="alertTest" type="button" class="hidden">Send me a test alert</button> <span class="notice" id="alertResult" role="status"></span></div>
       <div class="card"><h3 style="margin-top:0">Totem network <span class="notice" id="totemNote"></span></h3>
       <p class="notice" id="totemOutbox" role="status"></p>
         <p class="sub">Totem decides who may message this assistant. This list decides what each of them may learn or ask for: an address that is not listed here is told nothing.</p>
@@ -422,6 +424,12 @@ $("netCheckRun").addEventListener("click", async () => {
   } catch (err) { $("netCheckResult").textContent = err.message; }
 });
 
+$("alertTest").addEventListener("click", async () => {
+  $("alertResult").textContent = "Sending...";
+  try { const r = await api("/api/admin/alerts/test", { method: "POST" }); $("alertResult").textContent = `Sent to ${r.sent_to}.`; }
+  catch (err) { $("alertResult").textContent = err.message; }
+});
+
 async function loadAdmin() {
   loadTotem();
   const [users, audit, fb, conns, stats, fed] = await Promise.all([api("/api/admin/users"), api("/api/admin/audit?limit=100"), api("/api/admin/feedback"), api("/api/admin/connectors"), api("/api/admin/stats"), api("/api/admin/federation")]);
@@ -440,6 +448,11 @@ async function loadAdmin() {
   $("partnerRows").innerHTML = fed.partners.map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(p.base_url || "through Totem")}</td><td>${esc(p.max_classification_label)}</td>
     <td>${p.shared_documents} <span class="notice">(share with team ${esc(p.share_with_team)})</span></td><td>${p.enabled ? "Active" : "Disabled"}</td></tr>`).join("") || '<tr><td colspan="5">No partner companies.</td></tr>';
   showNetCheck(fed.network_check);
+  const al = fed.alerts;
+  $("alertTest").classList.toggle("hidden", !al.enabled);
+  $("alertNote").textContent = !al.enabled ? "Email alerts are off, so this warning is shown only here. Set CB_SMTP_HOST and CB_SMTP_FROM to email administrators when it appears."
+    : `Email alerts: on. When this warning appears, ${al.recipients} administrator address(es) are emailed once.` +
+      (al.waiting ? ` ${al.waiting} alert(s) waiting to be sent${al.last_error ? " (" + al.last_error + ")" : ""}; retried for a day.` : "");
   $("connNote").textContent = (conns.interval_minutes > 0 ? `Syncs every ${conns.interval_minutes} min` : "Manual sync only") +
     ` · Search: ${conns.search.mode}` + (conns.search.model ? ` (${conns.search.embedded} of ${conns.search.chunks} passages embedded)` : "");
   $("connRows").innerHTML = conns.connectors.map((c) => {

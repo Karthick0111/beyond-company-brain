@@ -609,6 +609,25 @@ checking whether other hosts the deployment already uses can be reached (add you
 
     uv run python -m twoco.outage_demo
 
+## Email alerts to administrators
+
+Optional; off until `CB_SMTP_HOST` and `CB_SMTP_FROM` are set (see `.env.example`). Today
+there is one alert: none of the network comparison hosts could be reached (see
+FEDERATION.md, "Bounded waiting").
+
+- Sent once when the warning appears on the Admin screen, not each time it repeats; sent
+  again only if it clears and later returns.
+- To every active administrator, or to the addresses in `CB_ALERT_EMAILS`. One message with
+  recipients in Bcc. Plain text: host names, the time, and what to check. No document
+  content and nothing anyone asked.
+- Stored before sending and retried after 1, 5 and 15 minutes, then hourly for a day. The
+  alert is about the network being unreachable, so it usually arrives once the connection
+  is back.
+- Encrypted with STARTTLS by default (certificate checked). With `CB_SMTP_SECURITY=none`
+  the username and password are never sent.
+- "Send me a test alert" on the Partner companies card mails only the administrator who
+  pressed it and reports whether the mail server accepted it.
+
 ## Responsible AI
 
 | Risk | What the app does |

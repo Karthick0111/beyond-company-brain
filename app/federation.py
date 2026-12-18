@@ -295,7 +295,22 @@ def _note_check(conn: sqlite3.Connection, places: list[tuple[str, int]], any_rea
     last = conn.execute("SELECT action, ts > datetime('now', '-10 minutes') AS recent FROM audit_log WHERE action IN (?, ?) ORDER BY id DESC LIMIT 1",
                         CHECK_ACTIONS).fetchone()
     if not any_reached and not (last and last["action"] == CHECK_ACTIONS[0] and last["recent"]):
-        audit.log(conn, None, CHECK_ACTIONS[0], hosts=[f"{h}:{p}" for h, p in places])
+        appearing = network_check_status(conn)["warning"] is None   # email when the warning appears, not each time it repeats
+        hosts = [f"{h}:{p}" for h, p in places]
+        audit.log(conn, None, CHECK_ACTIONS[0], hosts=hosts)
+        if appearing:
+            from . import mailer
+
+            mailer.alert_admins(conn, "network_check", "None of the network comparison hosts could be reached", (
+                f"At {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())} Company Brain could not connect to a partner company, and then could not "
+                f"connect to any of the hosts it compares against either:\n\n  " + "\n  ".join(hosts) + "\n\n"
+                "It treated this as an outage of our own network, so the partner was NOT marked as unresponsive.\n\n"
+                "What to check:\n"
+                "- If your network really was down at that time, nothing needs doing.\n"
+                "- If it was working, these hosts are down or wrong. Until that is corrected, a partner that stops answering will never be paused, "
+                "and people will wait the full timeout on every question to it. Open the Admin screen, Partner companies, press "
+                "\"Test these hosts now\", and correct CB_NETWORK_CHECK_HOSTS.\n\n"
+                "You will not be emailed about this again while the warning is showing. It clears when one of the hosts can be reached."))
     elif any_reached and last and last["action"] == CHECK_ACTIONS[0]:
         audit.log(conn, None, CHECK_ACTIONS[1], hosts=[f"{h}:{p}" for h, p in places])
 

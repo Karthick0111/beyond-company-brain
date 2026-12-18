@@ -155,6 +155,19 @@ CREATE TABLE IF NOT EXISTS bot_chats (
     reference       TEXT NOT NULL DEFAULT '',     -- Teams: what is needed to write to this chat later (verified service URL, bot account)
     PRIMARY KEY (platform, chat_id)
 );
+-- Alert emails to administrators, stored first and retried until the mail server accepts them.
+CREATE TABLE IF NOT EXISTS mail_outbox (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind            TEXT NOT NULL,
+    recipients      TEXT NOT NULL,                -- JSON list
+    subject         TEXT NOT NULL,
+    body            TEXT NOT NULL,
+    state           TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','sent','failed')),
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at REAL NOT NULL DEFAULT 0,
+    created_at      REAL NOT NULL,
+    last_error      TEXT NOT NULL DEFAULT ''
+);
 -- Messages the bot sends on its own later (a partner's late answer), stored first and retried until accepted.
 CREATE TABLE IF NOT EXISTS bot_outbox (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
