@@ -135,6 +135,7 @@ class Settings:
     servicenow_sources: tuple[str, ...]  # incidents, knowledge
     servicenow_incident_access: str  # everyone (default: fixes are for all, in a reduced form) | mirror
     team_update_days: int  # how far back a manager's team update looks
+    topic_update_days: int  # how far back "what is the latest on X" looks
     servicenow_incident_roles: tuple[str, ...]  # roles that may read every incident
     servicenow_incident_query: str  # extra encoded query for incidents
     servicenow_lookback_days: int
@@ -259,6 +260,7 @@ class Settings:
             oidc_role_claim=os.environ.get("CB_OIDC_ROLE_CLAIM", ""),
             oidc_manager_claim=os.environ.get("CB_OIDC_MANAGER_CLAIM", ""),
             team_update_days=max(1, int(os.environ.get("CB_TEAM_UPDATE_DAYS", "14"))),
+            topic_update_days=max(1, int(os.environ.get("CB_TOPIC_UPDATE_DAYS", "30"))),
             oidc_require_verified_email=_bool("CB_OIDC_REQUIRE_VERIFIED_EMAIL", True),
             embeddings=os.environ.get("CB_EMBEDDINGS", "local").lower(),
             embedding_model=os.environ.get("CB_EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5"),

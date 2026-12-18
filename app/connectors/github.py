@@ -196,6 +196,11 @@ def _issue_text(api, full_name: str, issue: dict) -> str:
     return "\n\n".join(p for p in parts if p.strip())
 
 
+def _people(emails: dict, logins: list) -> tuple[str, ...]:
+    """Our people's emails for these GitHub logins; logins we cannot match to anyone are left out."""
+    return tuple(sorted({e for login in logins if login for e in emails.get(login, ())}))
+
+
 def collect(api, stats: SyncStats, now: datetime | None = None) -> Iterator[ExternalDoc]:
     since = ((now or datetime.now(timezone.utc)) - timedelta(days=settings.github_lookback_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
     wanted = {r.lower() for r in settings.github_repos}
@@ -234,6 +239,10 @@ def collect(api, stats: SyncStats, now: datetime | None = None) -> Iterator[Exte
                     version=str(issue.get("updated_at", "")),
                     load_body=lambda issue=issue, full=full: _issue_text(api, full, issue),
                     classification=settings.github_classification,
+                    assignees=_people(emails, [a.get("login") for a in issue.get("assignees") or []]),
+                    authors=_people(emails, [(issue.get("user") or {}).get("login")]),
+                    status=str(issue.get("state") or "").capitalize(),
+                    updated=str(issue.get("updated_at") or ""),
                 )
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code not in (403, 404, 410):  # 410: issues turned off

@@ -68,15 +68,17 @@ def add_document(
     external_id: str | None = None,
     url: str = "",
     external_version: str = "",
+    changed_at: str = "",
 ) -> int:
     """Store a document, its ACL and its search index in one transaction."""
     flagged = int(guardrails.looks_like_injection(body) or guardrails.looks_like_injection(title))
     cur = conn.execute(
         "INSERT INTO documents (title, body, source, classification, owner_id, flagged, "
-        "connector, external_id, url, external_version, synced_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = '' THEN NULL ELSE datetime('now') END)",
+        "connector, external_id, url, external_version, synced_at, changed_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = '' THEN NULL ELSE datetime('now') END, "
+        "CASE WHEN ? = '' THEN strftime('%Y-%m-%dT%H:%M:%S', 'now') ELSE ? END)",
         (title, body, source, classification, owner_id, flagged, connector, external_id, url,
-         external_version, connector),
+         external_version, connector, changed_at, changed_at),
     )
     doc_id = cur.lastrowid
     _write_acl(conn, doc_id, acl)
@@ -195,6 +197,7 @@ def refresh_external(
     title: str | None = None,
     body: str | None = None,
     external_version: str | None = None,
+    changed_at: str | None = None,
 ) -> None:
     """Re-apply what the source system says about a connector document. The ACL is
     always replaced; the content only when it changed. Marks the document fresh."""
@@ -207,8 +210,8 @@ def refresh_external(
         _index(conn, doc_id, title or "", body)
     _write_acl(conn, doc_id, acl)
     conn.execute(
-        "UPDATE documents SET classification = ?, url = ?, synced_at = datetime('now') WHERE id = ?",
-        (classification, url, doc_id),
+        "UPDATE documents SET classification = ?, url = ?, synced_at = datetime('now'), changed_at = COALESCE(?, changed_at) WHERE id = ?",
+        (classification, url, changed_at or None, doc_id),
     )
     conn.commit()
 
@@ -230,7 +233,7 @@ def _fts_query(query: str) -> str | None:
 
 _ROW_SQL = """
     SELECT f.rowid AS chunk_id, d.id AS doc_id, d.title, d.classification, d.flagged, d.source, d.url,
-           d.connector, f.text AS text
+           d.connector, COALESCE(d.changed_at, d.created_at) AS changed_at, f.text AS text
     FROM chunks_fts f
     JOIN documents d ON d.id = f.doc_id
 """

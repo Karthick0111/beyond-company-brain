@@ -380,7 +380,9 @@ def connect(path: str | None = None) -> sqlite3.Connection:
 
 # Columns added after the first release. Applied to old and new databases alike.
 _ADDED_COLUMNS = [
-    ("users", "manager_id", "INTEGER"),                      # who this person reports to (reporting.py)
+    ("users", "manager_id", "INTEGER"),
+    ("documents", "changed_at", "TEXT"),                     # when the source says it last changed (or when we saw it change)
+    ("work_items", "role", "TEXT NOT NULL DEFAULT 'assignee'"),  # assignee | author                      # who this person reports to (reporting.py)
     ("users", "sso_subject", "TEXT"),                       # "<issuer>|<sub>" once linked to SSO
     ("documents", "connector", "TEXT NOT NULL DEFAULT ''"),  # '' = added by hand
     ("documents", "external_id", "TEXT"),

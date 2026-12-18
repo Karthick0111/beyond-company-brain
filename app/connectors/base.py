@@ -15,8 +15,10 @@ Rules every connector follows:
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Callable, Iterable
 
 from .. import guardrails, knowledge
@@ -42,6 +44,8 @@ class ExternalDoc:
     assignees: tuple[str, ...] = ()
     status: str = ""
     updated: str = ""
+    # Who wrote or last changed it (emails), where the source says so.
+    authors: tuple[str, ...] = ()
 
 
 @dataclass
@@ -65,6 +69,23 @@ class SyncStats:
 
     def as_dict(self) -> dict:
         return self.__dict__.copy()
+
+
+_ISO = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?")
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def changed_when(doc: ExternalDoc) -> str:
+    """When the source says this last changed: stated outright, or the date most sources already put in
+    the version (a modified time) or the id (a chat channel's day). '' when the source gives no date."""
+    for text in (doc.updated, doc.version, doc.external_id):
+        found = _ISO.search(text or "")
+        if found:
+            return found.group(0).replace(" ", "T")
+    return ""
 
 
 def apply_sync(conn: sqlite3.Connection, connector: str, docs: Iterable[ExternalDoc], stats: SyncStats) -> SyncStats:
@@ -110,11 +131,12 @@ def apply_sync(conn: sqlite3.Connection, connector: str, docs: Iterable[External
                 conn.commit()
                 continue
             conn.execute("DELETE FROM connector_skips WHERE external_id = ?", (doc.external_id,))
+        when = changed_when(doc)
         if row is None:
             doc_id = knowledge.add_document(
                 conn, title=doc.title, body=body, classification=doc.classification, owner_id=None,
                 acl=doc.acl, source=connector, connector=connector, external_id=doc.external_id,
-                url=doc.url, external_version=doc.version,
+                url=doc.url, external_version=doc.version, changed_at=when,
             )
             stats.added += 1
         else:
@@ -122,6 +144,7 @@ def apply_sync(conn: sqlite3.Connection, connector: str, docs: Iterable[External
             knowledge.refresh_external(
                 conn, doc_id, acl=doc.acl, classification=doc.classification, url=doc.url,
                 title=doc.title if changed else None, body=body, external_version=doc.version,
+                changed_at=when or (_now() if changed else None),
             )
             if changed:
                 stats.updated += 1
@@ -131,7 +154,11 @@ def apply_sync(conn: sqlite3.Connection, connector: str, docs: Iterable[External
         conn.execute("DELETE FROM work_items WHERE doc_id = ?", (doc_id,))
         conn.executemany(
             "INSERT OR IGNORE INTO work_items (doc_id, email, status, updated) VALUES (?, ?, ?, ?)",
-            [(doc_id, e.strip().lower(), doc.status[:80], doc.updated[:40]) for e in doc.assignees if e and e.strip()],
+            [(doc_id, e.strip().lower(), doc.status[:80], (doc.updated or when)[:40]) for e in doc.assignees if e and e.strip()],
+        )
+        conn.executemany(
+            "INSERT OR IGNORE INTO work_items (doc_id, email, status, updated, role) VALUES (?, ?, ?, ?, 'author')",
+            [(doc_id, e.strip().lower(), doc.status[:80], (doc.updated or when)[:40]) for e in doc.authors if e and e.strip()],
         )
 
     stale = [

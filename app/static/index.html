@@ -69,7 +69,6 @@
   .notice { font-size: 12px; color: var(--muted); margin-top: 8px; }
   .fb { margin-top: 8px; display: flex; gap: 6px; }
   .fb button { padding: 2px 8px; font-size: 13px; }
-  #teamCards a { color: var(--accent); }
   .fb button.on { background: var(--soft); border-color: var(--accent); }
   .empty { text-align: center; color: var(--muted); margin-top: 12vh; }
   .empty h2 { color: var(--ink); }
@@ -116,7 +115,6 @@
       <button data-view="chat" class="active">Chat</button>
       <button data-view="knowledge">Knowledge</button>
       <button data-view="memory">Memory</button>
-      <button data-view="team" id="teamNav" class="hidden">My team</button>
       <button data-view="connect">Connect</button>
       <button data-view="admin" id="adminNav" class="hidden">Admin</button>
     </nav>
@@ -168,12 +166,6 @@
       <h2>Memory</h2>
       <p class="sub">Things the assistant has been asked to remember that are visible to you. Ask it in chat to "remember that ...".</p>
       <div class="card"><table><thead><tr><th>Memory</th><th>Scope</th><th>Saved by</th><th></th></tr></thead><tbody id="memRows"></tbody></table></div>
-    </div></div>
-
-    <div class="view hidden" id="view-team"><div class="wrap">
-      <h2>My team</h2>
-      <p class="sub" id="teamNote"></p>
-      <div id="teamCards"></div>
     </div></div>
 
     <div class="view hidden" id="view-connect"><div class="wrap">
@@ -403,16 +395,6 @@ async function loadKnowledge() {
     state.user.teams.map((t) => `<option value="team:${esc(t)}">Team: ${esc(t)}</option>`).join("") +
     `<option value="role:${esc(state.user.role)}">Role: ${esc(state.user.role)}</option>`;
 }
-async function loadTeam() {
-  const t = await api("/api/team/update");
-  $("teamNote").textContent = t.people.length
-    ? `What the people who report to you have been working on in the last ${t.days} days, from the tickets assigned to them. Only you and the managers above you can see this about them, and only items you may open yourself are listed.`
-    : "Nobody reports to you in Company Brain, so there is nothing to show here.";
-  const row = (i) => `<tr><td>${/^https:\/\//.test(i.url) ? `<a href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">${esc(i.title)}</a>` : esc(i.title)}</td><td>${esc(i.status || (i.done ? "Finished" : "In progress"))}</td><td>${esc(i.updated)}</td><td>${tag(i.classification, i.classification_label)}</td></tr>`;
-  $("teamCards").innerHTML = t.people.map((p) => `<div class="card"><h3 style="margin-top:0">${esc(p.name)} <span class="notice">${p.direct ? "reports to you" : "reports to one of your reports"}</span></h3>
-    ${p.open.length || p.done.length ? `<table><thead><tr><th>Item</th><th>Status</th><th>Updated</th><th></th></tr></thead><tbody>${p.open.map(row).join("")}${p.done.map(row).join("")}</tbody></table>` : '<p class="notice">Nothing assigned to them changed in this period.</p>'}
-    ${p.more ? `<p class="notice">and ${p.more} more.</p>` : ""}${p.hidden ? `<p class="notice">${p.hidden} more item(s) are in places you do not have access to, so they are not listed.</p>` : ""}</div>`).join("");
-}
 async function loadConnect() {
   const c = await api("/api/tokens");
   $("mcpCard").classList.toggle("hidden", !c.enabled);
@@ -599,7 +581,6 @@ function show(view) {
   $("composer").classList.toggle("hidden", view !== "chat");
   if (view === "knowledge") loadKnowledge();
   if (view === "memory") loadMemory();
-  if (view === "team") loadTeam();
   if (view === "connect") loadConnect();
   if (view === "admin") loadAdmin();
 }
@@ -623,12 +604,11 @@ async function start() {
   $("whoName").textContent = state.user.name;
   $("whoMeta").innerHTML = `${esc(state.user.role)} · ${esc(state.user.teams.join(", ") || "no team")}<br>Clearance: ${tag(state.user.clearance, state.user.clearance_label)}`;
   $("adminNav").classList.toggle("hidden", !state.user.is_admin);
-  $("teamNav").classList.toggle("hidden", !state.user.reports);
   loadConvs();
 }
 function signOut() {
   sessionStorage.removeItem("cb_token"); state.token = null; state.user = null; state.conv = null;
-  $("thread").innerHTML = ""; $("emptyState").classList.remove("hidden"); $("mcpNew").innerHTML = ""; $("mcpNew").classList.add("hidden"); $("teamCards").innerHTML = "";
+  $("thread").innerHTML = ""; $("emptyState").classList.remove("hidden"); $("mcpNew").innerHTML = ""; $("mcpNew").classList.add("hidden");
   $("app").classList.add("hidden"); $("login").classList.remove("hidden"); show("chat"); start();
 }
 

@@ -101,6 +101,41 @@ def is_done(status: str) -> bool:
     return any(word in status.lower() for word in _DONE)
 
 
+def _work_of(conn: sqlite3.Connection, viewer: Principal, email: str, since: str) -> dict:
+    """What one person has been assigned or has written since `since`, limited to what `viewer` may read."""
+    readable, params = can_read_clause(viewer, "d")
+    rows = conn.execute(
+        "SELECT d.id, d.title, d.url, d.source, d.connector, d.classification, d.flagged, w.status, w.updated, w.role, "
+        f"({readable}) AS readable FROM work_items w JOIN documents d ON d.id = w.doc_id "
+        "WHERE w.email = ? AND substr(w.updated, 1, 10) >= ? ORDER BY w.updated DESC",
+        (*params, email.lower(), since),
+    ).fetchall()
+    items, hidden = [], 0
+    for r in rows:
+        if not r["readable"]:
+            hidden += 1
+            continue
+        if len(items) >= MAX_ITEMS:
+            continue
+        title, _ = guardrails.redact(r["title"])
+        items.append({
+            "doc_id": r["id"], "title": title, "url": r["url"], "source": r["connector"] or r["source"], "status": r["status"],
+            "done": is_done(r["status"]), "authored": r["role"] == "author", "updated": _day(r["updated"]),
+            "classification": r["classification"], "classification_label": label(r["classification"]), "flagged": bool(r["flagged"]),
+        })
+    shown = sum(1 for r in rows if r["readable"])
+    return {
+        "open": [i for i in items if not i["authored"] and not i["done"]],
+        "done": [i for i in items if not i["authored"] and i["done"]],
+        "wrote": [i for i in items if i["authored"]],   # opened, wrote or sent by them, not assigned to them
+        "more": max(0, shown - len(items)), "hidden": hidden,
+    }
+
+
+def everything(person: dict) -> list[dict]:
+    return person["open"] + person["done"] + person["wrote"]
+
+
 def team_update(conn: sqlite3.Connection, p: Principal, days: int | None = None, person_id: int | None = None) -> dict:
     """What the people below `p` are working on. `person_id` narrows it to one of them; asking for
     someone who is not below `p` raises ReportingError, with the same words whether or not they exist."""
@@ -113,49 +148,35 @@ def team_update(conn: sqlite3.Connection, p: Principal, days: int | None = None,
         if not people:
             raise ReportingError("That person does not report to you")
     since = _since(days)
-    readable, params = can_read_clause(p, "d")
-    out = []
-    highest = 0
-    for person in people:
-        rows = conn.execute(
-            "SELECT d.id, d.title, d.url, d.source, d.classification, d.flagged, w.status, w.updated, "
-            f"({readable}) AS readable FROM work_items w JOIN documents d ON d.id = w.doc_id "
-            "WHERE w.email = ? AND substr(w.updated, 1, 10) >= ? ORDER BY w.updated DESC",
-            (*params, person["email"].lower(), since),
-        ).fetchall()
-        items, hidden = [], 0
-        for r in rows:
-            if not r["readable"]:
-                hidden += 1
-                continue
-            if len(items) >= MAX_ITEMS:
-                continue
-            title, _ = guardrails.redact(r["title"])
-            items.append({
-                "doc_id": r["id"], "title": title, "url": r["url"], "source": r["source"], "status": r["status"],
-                "done": is_done(r["status"]), "updated": _day(r["updated"]), "classification": r["classification"],
-                "classification_label": label(r["classification"]), "flagged": bool(r["flagged"]),
-            })
-            highest = max(highest, r["classification"])
-        shown = sum(1 for r in rows if r["readable"])
-        out.append({
-            "id": person["id"], "name": person["name"], "email": person["email"], "direct": person["depth"] == 1,
-            "open": [i for i in items if not i["done"]], "done": [i for i in items if i["done"]],
-            "more": max(0, shown - len(items)), "hidden": hidden,
-        })
-    return {"days": days, "people": out, "classification": highest}
+    out = [{"id": person["id"], "name": person["name"], "email": person["email"], "direct": person["depth"] == 1,
+            **_work_of(conn, p, person["email"], since)} for person in people]
+    return {"days": days, "people": out, "mine": False,
+            "classification": max([i["classification"] for person in out for i in everything(person)], default=0)}
+
+
+def my_work(conn: sqlite3.Connection, p: Principal, days: int | None = None) -> dict:
+    """The same view of the asker's own work. Anyone may ask for their own."""
+    days = max(1, min(int(days or settings.team_update_days), 365))
+    if p.partner_id is not None:
+        raise ReportingError("Not available")
+    mine = {"id": p.id, "name": p.name, "email": p.email, "direct": True, **_work_of(conn, p, p.email, _since(days))}
+    return {"days": days, "people": [mine], "mine": True, "classification": max([i["classification"] for i in everything(mine)], default=0)}
 
 
 def as_text(update: dict) -> str:
-    """The update as chat text. Titles come from trackers, so they are shown as titles and nothing more."""
+    """The update as chat text. Titles come from other systems, so they are shown as titles and nothing more."""
     if not update["people"]:
         return "Nobody reports to you in Company Brain, so there is no team update to show."
-    lines = [f"What your team has been working on in the last {update['days']} days, from the trackers connected here:"]
+    mine = update.get("mine")
+    lines = [f"What you have been working on in the last {update['days']} days, from the systems connected here:" if mine else
+             f"What your team has been working on in the last {update['days']} days, from the systems connected here:"]
     for person in update["people"]:
-        lines.append(f"\n**{person['name']}**" + ("" if person["direct"] else " (reports to one of your reports)"))
-        if not person["open"] and not person["done"]:
-            lines.append("- Nothing assigned to them that changed in this period." if not person["hidden"] else "- Nothing you can open.")
-        for heading, key in (("In progress", "open"), ("Finished", "done")):
+        if not mine:
+            lines.append(f"\n**{person['name']}**" + ("" if person["direct"] else " (reports to one of your reports)"))
+        if not everything(person):
+            lines.append("- Nothing you can open." if person["hidden"] else "- Nothing assigned to or written by them changed in this period."
+                         if not mine else "- Nothing assigned to or written by you changed in this period.")
+        for heading, key in (("In progress", "open"), ("Finished", "done"), ("Wrote or opened", "wrote")):
             for item in person[key]:
                 status = f"{item['status']}, " if item["status"] else ""
                 lines.append(f"- {heading}: {item['title']} ({status}updated {item['updated']}) [doc:{item['doc_id']}]")
@@ -163,5 +184,6 @@ def as_text(update: dict) -> str:
             lines.append(f"- and {person['more']} more.")
         if person["hidden"]:
             lines.append(f"- {person['hidden']} more item(s) are in places you do not have access to, so they are not listed.")
-    lines.append("\nThis is taken from ticket assignments only. It is visible to you because these people report to you.")
+    lines.append("\nThis comes from what is assigned to or written by " + ("you" if mine else "them") + " in the connected systems."
+                 + ("" if mine else " It is visible to you because these people report to you."))
     return "\n".join(lines)

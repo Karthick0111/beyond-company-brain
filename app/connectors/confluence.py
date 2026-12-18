@@ -286,6 +286,7 @@ def collect(api, stats: SyncStats, group_table: dict[str, set[str]]) -> Iterator
                 version=f"{version}:{title}",
                 load_body=lambda pid=page["id"]: storage_to_text(api.page_body(pid)),
                 classification=settings.confluence_classification,
+                updated=str(page.get("version", {}).get("when") or page.get("version", {}).get("createdAt") or ""),
             )
 
     if directory.hidden:

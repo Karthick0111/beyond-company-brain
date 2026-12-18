@@ -247,6 +247,7 @@ def collect(api, stats: SyncStats, teams: dict[str, int], roles: dict[str, str],
                     title=m["subject"].strip() or "(no subject)",
                     url="",  # a link into a mailbox opens only for that mailbox's owner
                     acl=acl,
+                    updated=m["date"], authors=tuple(e for e in [str(m["from"]).lower()] if e in users),
                     version="1",  # a sent or received message does not change; who may read it is re-checked on every sync anyway
                     load_body=lambda mb=mailbox, msg=m: message_text(msg, api.body(mb, msg["id"])),
                     classification=settings.email_classification,

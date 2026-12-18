@@ -352,6 +352,7 @@ def _drive_docs(api, access: Access, stats: SyncStats, drive: dict, site_url: st
             version=item.get("cTag") or item.get("eTag") or item.get("lastModifiedDateTime", ""),
             load_body=lambda item=item, mime=mime: _body(api, drive_id, item, mime),
             classification=settings.sharepoint_classification,
+            updated=str(item.get("lastModifiedDateTime") or ""),
         )
     if untyped:
         stats.note(f"{label}: {untyped} file(s) of types that are not indexed (images, video, archives ...) were left out")
