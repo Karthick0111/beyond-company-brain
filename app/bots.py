@@ -106,6 +106,8 @@ def answer(conn: sqlite3.Connection, platform: str, chat_id: str, email: str | N
     if docs:
         out += "\n\nSources: " + "; ".join(
             f"{s['title']} ({s['classification_label']})" + (f" {s['url']}" if str(s.get("url", "")).startswith("https://") else "") for s in docs)
+    if result.get("actions"):
+        out += "\n\nThis needs your approval before anything is created. Open Company Brain in your browser to review it."
     if result.get("note"):
         out += f"\n\n_{result['note']}_"
     return out + "\n\n_AI answer; check sources before acting on it._"

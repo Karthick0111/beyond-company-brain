@@ -37,6 +37,11 @@ class Settings:
     # Demo data
     seed_demo: bool
     demo_company: str  # which demo dataset CB_SEED_DEMO loads: "acme" | "borealis"
+    actions_jira_projects: tuple[str, ...]
+    actions_jira_issue_type: str
+    actions_github_repos: tuple[str, ...]
+    actions_linear_teams: tuple[str, ...]
+    actions_max_classification: int
     federation_name: str  # this company's name to partner companies; empty = federation off
     federation_timeout_s: float
     federation_breaker_cooldown_s: float
@@ -147,6 +152,11 @@ class Settings:
             retention_days=int(os.environ.get("CB_RETENTION_DAYS", "0")),
             seed_demo=_bool("CB_SEED_DEMO", False),
             demo_company=os.environ.get("CB_DEMO_COMPANY", "acme").strip().lower(),
+            actions_jira_projects=_list("CB_ACTIONS_JIRA_PROJECTS"),
+            actions_jira_issue_type=os.environ.get("CB_ACTIONS_JIRA_ISSUE_TYPE", "Task"),
+            actions_github_repos=_list("CB_ACTIONS_GITHUB_REPOS"),
+            actions_linear_teams=_list("CB_ACTIONS_LINEAR_TEAMS"),
+            actions_max_classification=int(os.environ.get("CB_ACTIONS_MAX_CLASSIFICATION", "1")),
             federation_name=os.environ.get("CB_FEDERATION_NAME", "").strip().lower(),
             federation_timeout_s=float(os.environ.get("CB_FEDERATION_TIMEOUT_S", "10")),
             federation_breaker_cooldown_s=float(os.environ.get("CB_FEDERATION_BREAKER_COOLDOWN_S", "30")),

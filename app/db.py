@@ -150,6 +150,24 @@ CREATE TABLE IF NOT EXISTS bot_events (
     id          TEXT PRIMARY KEY,
     received_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+-- Things the assistant proposed doing outside Company Brain. Nothing runs until its owner approves.
+CREATE TABLE IF NOT EXISTS actions (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    conversation_id INTEGER REFERENCES conversations(id) ON DELETE SET NULL,
+    message_id      INTEGER,
+    kind            TEXT NOT NULL,
+    target          TEXT NOT NULL,
+    title           TEXT NOT NULL,
+    body            TEXT NOT NULL DEFAULT '',
+    status          TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','executing','done','failed','cancelled','expired')),
+    warning         TEXT NOT NULL DEFAULT '',
+    result_url      TEXT NOT NULL DEFAULT '',
+    result_ref      TEXT NOT NULL DEFAULT '',
+    error           TEXT NOT NULL DEFAULT '',
+    created_at      TEXT NOT NULL DEFAULT (datetime('now')),
+    decided_at      TEXT
+);
 CREATE TABLE IF NOT EXISTS feedback (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,

@@ -453,6 +453,35 @@ identical.
 Both bots need Company Brain reachable from the internet over HTTPS. They have been tested
 against simulated Slack and Bot Framework services only.
 
+## Actions with approval
+
+The assistant can propose creating a ticket in Jira, GitHub or Linear. It can never create one:
+only the person it is working for can, by pressing **Approve and create** on the draft shown in
+the chat. They can edit the title and details first, or cancel.
+
+- **Off by default.** A kind is available only when its connector is configured *and* you list
+  where tickets may go: `CB_ACTIONS_JIRA_PROJECTS`, `CB_ACTIONS_GITHUB_REPOS`,
+  `CB_ACTIONS_LINEAR_TEAMS`. Anywhere else is refused.
+- **Proposing and doing are separate.** The assistant's tool only saves a draft. Creating
+  happens in a signed-in request from the same person; no tool or message can approve.
+- **Created once.** A double click or a retry cannot file two tickets. If the other system
+  fails, the draft is marked failed and is not retried automatically, because it may have been
+  created anyway.
+- **Nothing sensitive leaves.** Secrets are redacted from the draft and from edits. A
+  conversation that has used material above `CB_ACTIONS_MAX_CLASSIFICATION` (default Internal)
+  cannot propose a ticket.
+- **Planted instructions are flagged.** If the assistant read content that looks like
+  instructions aimed at an AI just before proposing, the draft carries a warning.
+- Every ticket says who approved it. Drafts expire after 24 hours. Proposed, approved,
+  cancelled, created and failed are all in the audit log.
+- Without the assistant, type `/ticket jira ENG: title` (details on the next line) to draft one.
+- In Slack and Teams the bot says a draft is waiting; approval happens in the web app.
+
+The connector's credentials need permission to create issues (for example GitHub
+`Issues: write`), which the read-only connector setup above does not grant. Creating tickets
+has been tried against a stand-in Jira only; the GitHub and Linear calls are untested against
+the real services.
+
 ## Responsible AI
 
 | Risk | What the app does |
@@ -473,6 +502,7 @@ app/access.py      the access rule, as a SQL predicate
 app/knowledge.py   ingest + permission-filtered hybrid search (keyword + semantic)
 app/embeddings.py  local embedding and reranking models
 app/chat.py        one chat turn, shared by the web app and the bots
+app/actions.py     ticket proposals that only their owner can approve
 app/bots.py        Slack and Microsoft Teams bots (private chats only)
 app/federation.py  signed question exchange with partner companies
 app/explain.py     independent access rules: admin access check and leak-test oracle

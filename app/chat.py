@@ -7,7 +7,7 @@ import sqlite3
 import time
 from collections import defaultdict, deque
 
-from . import agent, audit, guardrails
+from . import actions, agent, audit, guardrails
 from .access import Principal
 from .config import settings
 
@@ -69,6 +69,8 @@ def handle(conn: sqlite3.Connection, p: Principal, message: str, conversation_id
     message_id = cur.lastrowid
     conn.execute("UPDATE conversations SET taint = ? WHERE id = ?", (result.taint, conv_id))
     conn.commit()
+    if result.proposed_actions:
+        actions.attach(conn, result.proposed_actions, conv_id, message_id)
     audit.log(
         conn,
         p.id,
@@ -81,6 +83,7 @@ def handle(conn: sqlite3.Connection, p: Principal, message: str, conversation_id
         note=result.note,
         seconds=seconds,
         tool_calls=result.tool_calls,
+        actions_proposed=result.proposed_actions,
         documents_used=result.retrieved_doc_ids,
         documents_cited=[s["id"] for s in result.sources],
         input_redactions=input_redactions,
@@ -94,4 +97,5 @@ def handle(conn: sqlite3.Connection, p: Principal, message: str, conversation_id
         "mode": result.mode,
         "note": result.note if result.mode == "offline" else "",
         "redacted": sorted(set(input_redactions + result.redactions)),
+        "actions": [actions.get(conn, p, i) for i in result.proposed_actions],
     }

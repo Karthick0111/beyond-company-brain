@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import agent, audit, bots, chat as chat_mod, db, federation, guardrails, knowledge, memory, security, seed, sso, sync
+from . import actions, agent, audit, bots, chat as chat_mod, db, federation, guardrails, knowledge, memory, security, seed, sso, sync
 from .access import CLASSIFICATIONS, Principal, label, load_principal
 from .config import settings
 
@@ -522,6 +522,33 @@ def admin_sync(name: str, p: Principal = Depends(admin_user), conn: sqlite3.Conn
     audit.log(conn, p.id, "connector_sync_requested", connector=name)
     sync.start_in_background(name)
     return {"started": True}
+
+
+class ApproveIn(BaseModel):
+    title: str | None = Field(default=None, max_length=400)
+    body: str | None = Field(default=None, max_length=20_000)
+
+
+@app.get("/api/actions")
+def list_actions(conversation_id: int | None = None, p: Principal = Depends(current_user), conn: sqlite3.Connection = Depends(get_conn)):
+    return {"available": {k: list(v) for k, v in actions.enabled().items()}, "actions": actions.list_for(conn, p, conversation_id)}
+
+
+@app.post("/api/actions/{action_id}/approve")
+def approve_action(action_id: int, body: ApproveIn | None = None, p: Principal = Depends(current_user), conn: sqlite3.Connection = Depends(get_conn)):
+    """The only way an action runs: its owner, signed in, says yes."""
+    try:
+        return actions.approve(conn, p, action_id, body.title if body else None, body.body if body else None)
+    except actions.ActionError as exc:
+        raise HTTPException(exc.status, exc.message)
+
+
+@app.post("/api/actions/{action_id}/cancel")
+def cancel_action(action_id: int, p: Principal = Depends(current_user), conn: sqlite3.Connection = Depends(get_conn)):
+    try:
+        return actions.cancel(conn, p, action_id)
+    except actions.ActionError as exc:
+        raise HTTPException(exc.status, exc.message)
 
 
 @app.post("/api/slack/events")

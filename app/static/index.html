@@ -236,6 +236,20 @@ function render(text) {
   }).join("");
 }
 
+function actionCard(a) {
+  const pending = a.status === "pending";
+  const state = { pending: "Waiting for your approval. Nothing has been created yet.", executing: "Creating...", cancelled: "Cancelled. Nothing was created.",
+    expired: "Expired. Nothing was created.", failed: "It could not be created: " + a.error + ". Check the other system before trying again; it may have been partly created.",
+    done: "Created " + a.result_ref + "." }[a.status] || a.status;
+  return `<div class="card action" data-action="${a.id}" style="margin:10px 0 0">
+    <div class="notice">Proposed ${esc(a.kind_label)} in <b>${esc(a.target)}</b></div>
+    ${a.warning && pending ? `<div class="notice" style="color:var(--warn, #b45309)">Warning: ${esc(a.warning)}</div>` : ""}
+    ${pending ? `<input class="a-title" aria-label="Title" value="${esc(a.title)}" style="margin:8px 0"><textarea class="a-body" aria-label="Details" rows="5">${esc(a.body)}</textarea>`
+              : `<div style="margin:8px 0;font-weight:600">${esc(a.title)}</div><pre class="detail" style="white-space:pre-wrap">${esc(a.body)}</pre>`}
+    <div class="notice" style="margin:8px 0">${esc(state)} ${a.status === "done" && /^https:\/\//.test(a.result_url) ? `<a href="${esc(a.result_url)}" target="_blank" rel="noopener noreferrer">Open it</a>` : ""}</div>
+    ${pending ? `<button class="primary" data-approve="${a.id}">Approve and create</button> <button data-cancel="${a.id}">Cancel</button>` : ""}</div>`;
+}
+
 function addMessage(m) {
   $("emptyState").classList.add("hidden");
   const el = document.createElement("div");
@@ -246,6 +260,7 @@ function addMessage(m) {
     if (m.sources && m.sources.length)
       html += '<div class="sources"><span>Sources:</span>' + m.sources.map((s) =>
         (s.partner ? `<span class="source">${esc(s.title)}</span>` : `<button class="source" data-doc="${s.id}">${esc(s.title)} ${tag(s.classification, s.classification_label)}</button>`) + (/^https:\/\//.test(s.url || "") ? `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer" title="Open original">↗</a>` : "")).join("") + "</div>";
+    if (m.actions && m.actions.length) html += m.actions.map(actionCard).join("");
     if (m.note) html += `<div class="notice">${esc(m.note)}</div>`;
     if (m.redacted && m.redacted.length) html += `<div class="notice">Removed for safety: ${esc(m.redacted.join(", "))}.</div>`;
     if (m.id) html += `<div class="fb"><button data-rate="1" data-mid="${m.id}" aria-label="Helpful">👍</button><button data-rate="-1" data-mid="${m.id}" aria-label="Not helpful">👎</button></div>`;
@@ -265,7 +280,7 @@ async function send(text) {
     const r = await api("/api/chat", { method: "POST", body: { message: text, conversation_id: state.conv } });
     pending.remove();
     const isNew = state.conv === null; state.conv = r.conversation_id;
-    addMessage({ role: "assistant", id: r.message_id, content: r.answer, sources: r.sources, note: r.note, redacted: r.redacted });
+    addMessage({ role: "assistant", id: r.message_id, content: r.answer, sources: r.sources, note: r.note, redacted: r.redacted, actions: r.actions });
     if (isNew) loadConvs();
   } catch (e) { pending.textContent = e.message; }
   $("send").disabled = false; $("msg").focus();
@@ -279,7 +294,10 @@ async function loadConvs() {
 async function openConv(id) {
   state.conv = id; $("thread").innerHTML = "";
   if (id === null) { $("emptyState").classList.remove("hidden"); }
-  else (await api("/api/conversations/" + id)).forEach(addMessage);
+  else {
+    const [msgs, acts] = await Promise.all([api("/api/conversations/" + id), api("/api/actions?conversation_id=" + id)]);
+    msgs.forEach((m) => addMessage({ ...m, actions: acts.actions.filter((a) => a.message_id === m.id).reverse() }));
+  }
   show("chat"); loadConvs();
 }
 
@@ -407,8 +425,19 @@ $("docForm").addEventListener("submit", async (e) => {
   } catch (err) { $("docError").textContent = err.message; }
 });
 document.addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-view],[data-q],[data-doc],[data-conv],[data-rate],[data-del],[data-forget],[data-sync]");
+  const t = e.target.closest("[data-view],[data-q],[data-doc],[data-conv],[data-rate],[data-del],[data-forget],[data-sync],[data-approve],[data-cancel]");
   if (!t) return;
+  if (t.dataset.approve || t.dataset.cancel) {
+    const card = t.closest(".action"), id = t.dataset.approve || t.dataset.cancel;
+    card.querySelectorAll("button").forEach((b) => (b.disabled = true));
+    try {
+      const a = t.dataset.approve
+        ? await api(`/api/actions/${id}/approve`, { method: "POST", body: { title: card.querySelector(".a-title").value, body: card.querySelector(".a-body").value } })
+        : await api(`/api/actions/${id}/cancel`, { method: "POST" });
+      card.outerHTML = actionCard(a);
+    } catch (err) { card.querySelectorAll("button").forEach((b) => (b.disabled = false)); alert(err.message); }
+    return;
+  }
   if (t.dataset.view) show(t.dataset.view);
   else if (t.dataset.q) send(t.dataset.q);
   else if (t.dataset.doc) openDoc(t.dataset.doc);
