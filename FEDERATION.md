@@ -60,6 +60,8 @@ duplicate anything and the receiving company still does the work once.
 not be asked" message. After three failed questions in a row a partner is not contacted for a
 cool-down period (a circuit breaker), so an outage at one partner costs each user milliseconds,
 not ten seconds per question.
+Failures caused by this server's own network being down (no route out, or name lookups
+failing) are not counted, so an outage on our side does not pause a healthy partner.
 
 ## How I know it works
 

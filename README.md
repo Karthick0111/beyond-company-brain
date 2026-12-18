@@ -599,7 +599,10 @@ late answer but the confirmation is lost, it can appear twice. In Teams the bot 
 only to a chat the person has messaged it in since this version was installed. Answers retried after an outage can arrive out of order;
 the receipt numbers show the real order. Repeated silence from a partner after the network took the question pauses new questions
 to that partner for a while (the circuit breaker). A question that could not reach the
-network at all is our own trouble and does not count against the partner. Try it
+network at all is our own trouble and does not count against the partner. The direct route
+follows the same rule: if every attempt failed because this server has no network (no route
+out, or its name lookups are failing), the partner is not blamed; a refused connection, a
+timeout or an error from their side still counts. Try it
 (kills and restarts each company in turn):
 
     uv run python -m twoco.outage_demo

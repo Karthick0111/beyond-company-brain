@@ -26,8 +26,10 @@ Both sides write every exchange, and every rejection, to their audit log.
 from __future__ import annotations
 
 import base64
+import errno
 import json
 import random
+import socket
 import sqlite3
 import threading
 import time
@@ -220,6 +222,40 @@ def _breaker_record(partner_id: int, ok: bool) -> None:
         _breaker[partner_id] = (failures, time.monotonic() + settings.federation_breaker_cooldown_s)
 
 
+def _no_route() -> bool:
+    """True if this machine has no way out at all. Sends nothing: connecting a UDP socket only asks the
+    operating system to choose a route (the addresses are ones reserved for documentation)."""
+    for family, address in ((socket.AF_INET, "192.0.2.1"), (socket.AF_INET6, "2001:db8::1")):
+        try:
+            with socket.socket(family, socket.SOCK_DGRAM) as s:
+                s.connect((address, 9))
+            return False
+        except OSError:
+            continue
+    return True
+
+
+def our_own_trouble(exc: Exception) -> bool:
+    """Did this attempt fail because OUR network is down, rather than because the partner is?
+
+    Only failures where nothing at their address answered can be ours. A refused or reset connection
+    means something there replied, and anything after connecting (a slow or broken response) is theirs.
+    When it is unclear, it counts as theirs: the circuit breaker exists to stop us waiting on a dead partner."""
+    if not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+        return False
+    seen, e = set(), exc
+    while e is not None and id(e) not in seen:
+        seen.add(id(e))
+        if isinstance(e, socket.gaierror):  # the name could not be looked up: our resolver is unreachable, or their name is gone
+            return e.errno == socket.EAI_AGAIN or _no_route()
+        if isinstance(e, OSError) and e.errno in (errno.ECONNREFUSED, errno.ECONNRESET):
+            return False
+        if isinstance(e, OSError) and e.errno in (errno.ENETDOWN, errno.ENETUNREACH, errno.EADDRNOTAVAIL):
+            return True
+        e = e.__cause__ or e.__context__
+    return _no_route()
+
+
 def reset_breakers() -> None:
     with _lock:
         _breaker.clear()
@@ -252,7 +288,7 @@ def ask(conn: sqlite3.Connection, p: Principal, partner_name: str, question: str
 
     rid, started = str(uuid.uuid4()), time.monotonic()
     deadline = started + settings.federation_timeout_s
-    error, attempts = "no attempt made", 0
+    error, attempts, theirs = "no attempt made", 0, False
     if partner["totem_address"] and not partner["base_url"]:
         # Reached through Totem's network instead of directly. Same checks before, same handling after.
         out = totem.exchange(conn, partner, question, rid, deadline, user_id=p.id, conversation_id=conversation_id)
@@ -283,8 +319,12 @@ def ask(conn: sqlite3.Connection, p: Principal, partner_name: str, question: str
                               headers={"Content-Type": "application/json", "X-CB-Partner": settings.federation_name, "X-CB-Signature": sign(conn, body)},
                               timeout=max(0.1, min(ATTEMPT_TIMEOUT_S, deadline - time.monotonic())))
             except httpx.HTTPError as exc:
-                error = f"could not reach them ({type(exc).__name__})"
+                if our_own_trouble(exc):
+                    error = "this server's own network connection appears to be down"
+                else:
+                    theirs, error = True, f"could not reach them ({type(exc).__name__})"
                 continue
+            theirs = True  # from here on something at their address answered
             if r.status_code in (409, 429) or r.status_code >= 500:
                 error = f"they answered with an error ({r.status_code})"
                 continue
@@ -309,7 +349,8 @@ def ask(conn: sqlite3.Connection, p: Principal, partner_name: str, question: str
             return done({"ok": True, "answer": answer, "sources": sources, "found": bool(reply.get("found", True)),
                          "flagged": guardrails.looks_like_injection(answer), "attempts": attempts, "request_id": rid,
                          "seconds": round(time.monotonic() - started, 3)})
-    _breaker_record(partner["id"], False)
+    if theirs or not attempts:  # every attempt failing on our own network says nothing about the partner
+        _breaker_record(partner["id"], False)
     return done({"ok": False, "error": f"{name} could not be asked: {error}.", "attempts": attempts, "request_id": rid,
                  "seconds": round(time.monotonic() - started, 3)})
 

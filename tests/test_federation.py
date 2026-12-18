@@ -1,6 +1,8 @@
 """Federation. The test instance is partnered with itself ("acme" <-> "acme") over a loopback
 transport, which exercises both the sending and the receiving side of the real protocol."""
+import errno
 import json
+import socket
 import time
 
 import httpx
@@ -33,7 +35,8 @@ class Loop(httpx.BaseTransport):
 
 
 @pytest.fixture()
-def fed(client, conn, who):
+def fed(client, conn, who, monkeypatch):
+    monkeypatch.setattr(federation, "_no_route", lambda: False)   # whatever network the tests run on
     pid = federation.add_partner(conn, "acme", "http://testserver", federation.public_key(conn))
     team = conn.execute("SELECT team_id FROM partners WHERE id = ?", (pid,)).fetchone()["team_id"]
     docs = [
@@ -155,3 +158,42 @@ def test_partner_requests_cannot_touch_memory_and_disabled_partners_are_cut_off(
     now = time.time()
     raw = json.dumps({"id": "req-2", "from": "acme", "to": "acme", "question": "wombat-shared", "issued_at": now, "expires_at": now + 60}).encode()
     assert client.post("/api/federation/ask", content=raw, headers={"X-CB-Partner": "acme", "X-CB-Signature": federation.sign(conn, raw)}).status_code == 401
+
+
+def test_our_own_network_being_down_does_not_count_against_a_direct_partner(conn, who, fed, monkeypatch):
+    erin, paused = who("erin"), "not been responding"
+    monkeypatch.setattr(federation.time, "sleep", lambda seconds: None)   # no need to sit through the pauses between attempts
+
+    class Failing(httpx.BaseTransport):
+        def __init__(self, cause):
+            self.cause, self.calls = cause, 0
+
+        def handle_request(self, request):
+            self.calls += 1
+            raise httpx.ConnectError("could not connect") from self.cause
+
+    def run(cause, times=federation.BREAKER_FAILURES + 2):
+        federation.reset_breakers()
+        federation.transport = t = Failing(cause)
+        out = [federation.ask(conn, erin, "acme", "wombat-shared lead time")["error"] for _ in range(times)]
+        federation.transport = fed
+        return out, t.calls
+
+    # No network on our side: every question is still attempted, and the partner is asked as soon as we are back.
+    for cause in (OSError(errno.ENETUNREACH, "Network is unreachable"), OSError(errno.ENETDOWN, "Network is down"),
+                  socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")):
+        errors, calls = run(cause)
+        assert all("own network connection appears to be down" in e for e in errors) and calls == len(errors) * federation.ATTEMPTS
+        assert federation.ask(conn, erin, "acme", "wombat-shared lead time")["ok"]
+    # Their side: something there refused us, or their name is gone while our network is fine. The breaker still opens.
+    for cause in (OSError(errno.ECONNREFUSED, "Connection refused"), socket.gaierror(socket.EAI_NONAME, "Name or service not known"), None):
+        errors, calls = run(cause)
+        assert paused in errors[-1] and calls == federation.BREAKER_FAILURES * federation.ATTEMPTS
+    # A name that cannot be looked up is ours only when this machine has no way out at all.
+    monkeypatch.setattr(federation, "_no_route", lambda: True)
+    errors, _ = run(socket.gaierror(socket.EAI_NONAME, "nodename nor servname provided"))
+    assert not any(paused in e for e in errors)
+    errors, _ = run(OSError(errno.ECONNREFUSED, "Connection refused"))                # refused is theirs even then (a partner on this machine)
+    assert paused in errors[-1]
+    # One attempt that reached them and failed makes it theirs, whatever the other attempts did.
+    assert not federation.our_own_trouble(httpx.ReadTimeout("slow")) and isinstance(federation._no_route(), bool)
