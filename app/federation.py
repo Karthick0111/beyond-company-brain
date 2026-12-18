@@ -262,34 +262,83 @@ def _witnesses(conn: sqlite3.Connection, partner_url: str) -> list[tuple[str, in
 _cut_off_cache: dict = {"at": 0.0, "answer": None}
 
 
+def _knock(places: list[tuple[str, int]], first_is_enough: bool) -> dict[tuple[str, int], bool]:
+    """Open (and immediately close) a connection to each place at the same time, sending nothing. Which answered?"""
+    results: dict[tuple[str, int], bool] = {}
+    reached = threading.Event()
+
+    def knock(place: tuple[str, int]) -> None:
+        try:
+            socket.create_connection(place, timeout=WITNESS_TIMEOUT_S).close()
+            results[place] = True
+            reached.set()
+        except OSError:
+            results[place] = False
+
+    threads = [threading.Thread(target=knock, args=(p,), daemon=True) for p in places]
+    for t in threads:
+        t.start()
+    end = time.monotonic() + WITNESS_TIMEOUT_S + 0.2
+    while time.monotonic() < end and any(t.is_alive() for t in threads) and not (first_is_enough and reached.is_set()):
+        reached.wait(0.05)
+    return {p: results.get(p, False) for p in places}
+
+
+CHECK_ACTIONS = ("network_check_all_unreachable", "network_check_recovered")
+
+
+def _note_check(conn: sqlite3.Connection, places: list[tuple[str, int]], any_reached: bool) -> None:
+    """Keep a record an administrator will see: every comparison host failing at once is either a real outage
+    on our side or a sign the hosts are wrong, and only a person can tell which."""
+    if not places:
+        return
+    last = conn.execute("SELECT action, ts > datetime('now', '-10 minutes') AS recent FROM audit_log WHERE action IN (?, ?) ORDER BY id DESC LIMIT 1",
+                        CHECK_ACTIONS).fetchone()
+    if not any_reached and not (last and last["action"] == CHECK_ACTIONS[0] and last["recent"]):
+        audit.log(conn, None, CHECK_ACTIONS[0], hosts=[f"{h}:{p}" for h, p in places])
+    elif any_reached and last and last["action"] == CHECK_ACTIONS[0]:
+        audit.log(conn, None, CHECK_ACTIONS[1], hosts=[f"{h}:{p}" for h, p in places])
+
+
 def _cut_off(conn: sqlite3.Connection, partner_url: str) -> bool:
     """A connection to the partner got no answer at all. Can we reach anybody else?
 
-    Opens (and immediately closes) a connection to each witness, at the same time, sending nothing. If none can be
-    reached, the trouble is on our side. With no witnesses there is nothing to go on, and it counts as the partner's."""
+    If none of the witnesses can be reached, the trouble is on our side. With no witnesses there is nothing
+    to go on, and it counts as the partner's."""
     with _lock:
         if time.monotonic() - _cut_off_cache["at"] < 10 and _cut_off_cache["answer"] is not None:
             return _cut_off_cache["answer"]
     places = _witnesses(conn, partner_url)
-    reached = threading.Event()
-
-    def knock(host: str, port: int) -> None:
-        try:
-            socket.create_connection((host, port), timeout=WITNESS_TIMEOUT_S).close()
-            reached.set()
-        except OSError:
-            pass
-
-    threads = [threading.Thread(target=knock, args=p, daemon=True) for p in places]
-    for t in threads:
-        t.start()
-    end = time.monotonic() + WITNESS_TIMEOUT_S + 0.2
-    while threads and not reached.is_set() and time.monotonic() < end and any(t.is_alive() for t in threads):
-        reached.wait(0.05)
-    answer = bool(places) and not reached.is_set()
+    any_reached = any(_knock(places, first_is_enough=True).values())
+    _note_check(conn, places, any_reached)
+    answer = bool(places) and not any_reached
     with _lock:
         _cut_off_cache.update(at=time.monotonic(), answer=answer)
     return answer
+
+
+def network_check_status(conn: sqlite3.Connection) -> dict:
+    """For the Admin screen: the comparison hosts, and a warning if they were last found all unreachable."""
+    hosts = [f"{h}:{p}" for h, p in _witnesses(conn, "")]
+    last = conn.execute("SELECT id, action, ts, detail FROM audit_log WHERE action IN (?, ?) AND ts > datetime('now', '-1 day') ORDER BY id DESC LIMIT 1",
+                        CHECK_ACTIONS).fetchone()
+    warning = None
+    if last and last["action"] == CHECK_ACTIONS[0]:
+        since = conn.execute("SELECT COALESCE(MAX(id), 0) AS id FROM audit_log WHERE action = ?", (CHECK_ACTIONS[1],)).fetchone()["id"]
+        row = conn.execute("SELECT COUNT(*) AS n, MIN(ts) AS first FROM audit_log WHERE action = ? AND id > ? AND ts > datetime('now', '-1 day')",
+                           (CHECK_ACTIONS[0], since)).fetchone()
+        warning = {"last": last["ts"], "first": row["first"], "times": row["n"], "hosts": json.loads(last["detail"]).get("hosts", [])}
+    return {"hosts": hosts, "warning": warning}
+
+
+def network_check_now(conn: sqlite3.Connection) -> dict:
+    """An administrator asked: which comparison hosts answer right now?"""
+    places = _witnesses(conn, "")
+    results = _knock(places, first_is_enough=False)
+    _note_check(conn, places, any(results.values()))
+    with _lock:
+        _cut_off_cache.update(at=0.0, answer=None)
+    return {"results": [{"host": f"{h}:{p}", "reachable": ok} for (h, p), ok in results.items()], **network_check_status(conn)}
 
 
 def whose_trouble(exc: Exception) -> str:

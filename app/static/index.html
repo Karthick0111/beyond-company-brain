@@ -174,7 +174,10 @@
         <div id="statTiles" style="display:flex;flex-wrap:wrap;gap:18px"></div>
         <details id="unansweredBox" class="hidden" style="margin-top:10px"><summary class="notice">Recent questions that found nothing</summary><pre class="detail" id="unanswered" style="white-space:pre-wrap"></pre></details></div>
       <div class="card"><h3 style="margin-top:0">Partner companies <span class="notice" id="fedNote"></span></h3>
-        <table><thead><tr><th>Company</th><th>Address</th><th>May receive up to</th><th>Shared documents</th><th>Status</th></tr></thead><tbody id="partnerRows"></tbody></table></div>
+        <table><thead><tr><th>Company</th><th>Address</th><th>May receive up to</th><th>Shared documents</th><th>Status</th></tr></thead><tbody id="partnerRows"></tbody></table>
+        <p class="error" id="netCheckWarn" role="alert" style="min-height:0"></p>
+        <p class="notice" id="netCheckNote"></p>
+        <button id="netCheckRun" type="button">Test these hosts now</button> <span class="notice" id="netCheckResult" role="status"></span></div>
       <div class="card"><h3 style="margin-top:0">Totem network <span class="notice" id="totemNote"></span></h3>
       <p class="notice" id="totemOutbox" role="status"></p>
         <p class="sub">Totem decides who may message this assistant. This list decides what each of them may learn or ask for: an address that is not listed here is told nothing.</p>
@@ -398,6 +401,27 @@ $("totemForm").addEventListener("submit", async (e) => {
     e.target.reset(); loadAdmin();
   } catch (err) { $("totemMsg").textContent = err.message; }
 });
+// Comparison hosts: used to tell "our network is down" from "a partner is down" when a partner connection gets no answer.
+function showNetCheck(n) {
+  const when = (ts) => new Date(ts.replace(" ", "T") + "Z").toLocaleString();
+  $("netCheckRun").classList.toggle("hidden", !n.hosts.length);
+  $("netCheckNote").textContent = n.hosts.length
+    ? `When a partner connection gets no answer, these hosts are tried to see whether our own network is down: ${n.hosts.join(", ")}. Add your own with CB_NETWORK_CHECK_HOSTS.`
+    : "No comparison hosts. A partner connection that gets no answer always counts against that partner. Set CB_NETWORK_CHECK_HOSTS to tell an outage on our side from theirs.";
+  const w = n.warning;
+  $("netCheckWarn").textContent = !w ? "" : `Warning: none of the comparison hosts could be reached (${w.hosts.join(", ")}), last at ${when(w.last)}` +
+    (w.times > 1 ? `, ${w.times} times since ${when(w.first)}` : "") + ". When that happens during a partner question, the partner is treated as healthy and our own network as down. " +
+    "If your network was working then, these hosts are down or wrong, and an unresponsive partner will not be paused: test them below and correct CB_NETWORK_CHECK_HOSTS.";
+}
+$("netCheckRun").addEventListener("click", async () => {
+  $("netCheckResult").textContent = "Testing...";
+  try {
+    const r = await api("/api/admin/network-check", { method: "POST" });
+    $("netCheckResult").textContent = r.results.map((x) => `${x.host}: ${x.reachable ? "reachable" : "NOT reachable"}`).join("; ");
+    showNetCheck(r);
+  } catch (err) { $("netCheckResult").textContent = err.message; }
+});
+
 async function loadAdmin() {
   loadTotem();
   const [users, audit, fb, conns, stats, fed] = await Promise.all([api("/api/admin/users"), api("/api/admin/audit?limit=100"), api("/api/admin/feedback"), api("/api/admin/connectors"), api("/api/admin/stats"), api("/api/admin/federation")]);
@@ -415,6 +439,7 @@ async function loadAdmin() {
   $("fedNote").textContent = fed.enabled ? `This company is "${fed.name}". Public key: ${fed.public_key}` : "Off. Set CB_FEDERATION_NAME to turn this on (see README).";
   $("partnerRows").innerHTML = fed.partners.map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(p.base_url || "through Totem")}</td><td>${esc(p.max_classification_label)}</td>
     <td>${p.shared_documents} <span class="notice">(share with team ${esc(p.share_with_team)})</span></td><td>${p.enabled ? "Active" : "Disabled"}</td></tr>`).join("") || '<tr><td colspan="5">No partner companies.</td></tr>';
+  showNetCheck(fed.network_check);
   $("connNote").textContent = (conns.interval_minutes > 0 ? `Syncs every ${conns.interval_minutes} min` : "Manual sync only") +
     ` · Search: ${conns.search.mode}` + (conns.search.model ? ` (${conns.search.embedded} of ${conns.search.chunks} passages embedded)` : "");
   $("connRows").innerHTML = conns.connectors.map((c) => {

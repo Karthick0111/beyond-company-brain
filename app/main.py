@@ -617,6 +617,7 @@ def admin_federation(_: Principal = Depends(admin_user), conn: sqlite3.Connectio
         "enabled": federation.enabled(),
         "name": settings.federation_name,
         "public_key": federation.public_key(conn) if federation.enabled() else "",
+        "network_check": federation.network_check_status(conn),
         "partners": [
             {"name": r["name"], "base_url": r["base_url"], "enabled": bool(r["enabled"]), "share_with_team": f"partner:{r['name']}",
              "max_classification_label": label(r["max_classification"]), "outbound_max_label": label(r["outbound_max_taint"]),
@@ -624,6 +625,14 @@ def admin_federation(_: Principal = Depends(admin_user), conn: sqlite3.Connectio
             for r in federation.partners(conn, only_enabled=False)
         ],
     }
+
+
+@app.post("/api/admin/network-check")
+def admin_network_check(p: Principal = Depends(admin_user), conn: sqlite3.Connection = Depends(get_conn)):
+    """Try each comparison host now. Opens and closes a connection to each; sends nothing."""
+    out = federation.network_check_now(conn)
+    audit.log(conn, p.id, "network_check_run", reachable=sum(r["reachable"] for r in out["results"]), hosts=len(out["results"]))
+    return out
 
 
 @app.post("/api/admin/partners", status_code=201)

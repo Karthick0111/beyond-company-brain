@@ -66,7 +66,11 @@ connection to a partner simply gets no answer, Company Brain checks whether it c
 anybody else it already talks to (other partners, the sign-in provider, Totem, and any hosts
 in `CB_NETWORK_CHECK_HOSTS`): it opens and closes a connection to each, sending nothing. If
 none can be reached the trouble is ours; if one can, or there is nobody to compare with, it
-counts against the partner.
+counts against the partner. If none of those hosts can be reached, that is recorded
+(`network_check_all_unreachable` in the audit log, at most once every ten minutes) and the
+Admin screen shows a warning on the Partner companies card until one is reachable again:
+either our network really was down, or the hosts are wrong and a dead partner would never be
+paused. The card lists the hosts and has a button that tests each one.
 
 ## How I know it works
 

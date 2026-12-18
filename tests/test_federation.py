@@ -230,3 +230,51 @@ def test_our_own_network_being_down_does_not_count_against_a_direct_partner(conn
     assert federation._witnesses(conn, "http://testserver") == [("brain.other.test", 8443), ("login.sso.test", 443), ("status.example.test", 8080)]
     # One attempt that reached them and failed makes it theirs, whatever the other attempts did.
     assert not federation.our_own_trouble(httpx.ReadTimeout("slow")) and isinstance(federation._no_route(), bool)
+
+
+def test_the_admin_is_warned_when_no_comparison_host_can_be_reached(conn, who, fed, client, login, monkeypatch):
+    monkeypatch.setattr(federation.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(federation, "WITNESS_TIMEOUT_S", 0.5)
+    import socketserver
+    import threading
+    up = socketserver.TCPServer(("127.0.0.1", 0), socketserver.BaseRequestHandler)
+    threading.Thread(target=up.serve_forever, daemon=True).start()
+    down = socket.socket()
+    down.bind(("127.0.0.1", 0))
+    alive, dead = ("127.0.0.1", up.server_address[1]), ("127.0.0.1", down.getsockname()[1])
+    conn.execute("DELETE FROM audit_log WHERE action LIKE 'network_check%'")
+    conn.commit()
+
+    class NoAnswer(httpx.BaseTransport):
+        def handle_request(self, request):
+            raise httpx.ConnectTimeout("timed out")
+
+    def noted(action):
+        return conn.execute("SELECT COUNT(*) AS n FROM audit_log WHERE action = ?", (action,)).fetchone()["n"]
+
+    def status():
+        return client.get("/api/admin/federation", headers=login("admin")).json()["network_check"]
+
+    try:
+        assert status() == {"hosts": [], "warning": None}
+        monkeypatch.setattr(federation, "_witnesses", lambda conn, url: [dead])
+        federation.transport = NoAnswer()
+        for _ in range(3):                                       # the partner times out and nobody else answers either
+            federation.reset_breakers()
+            assert "own network" in federation.ask(conn, who("erin"), "acme", "wombat-shared lead time")["error"]
+        federation.transport = fed
+        w = status()["warning"]
+        assert w["hosts"] == [f"127.0.0.1:{dead[1]}"] and w["times"] == 1 and noted("network_check_all_unreachable") == 1    # said once, not per question
+        # The administrator tests the hosts: each one is reported, and the warning stays while they all fail.
+        assert client.post("/api/admin/network-check", headers=login("erin")).status_code == 403
+        r = client.post("/api/admin/network-check", headers=login("admin")).json()
+        assert r["results"] == [{"host": f"127.0.0.1:{dead[1]}", "reachable": False}] and r["warning"]
+        # Corrected (or the network is back): the test shows it and the warning clears.
+        monkeypatch.setattr(federation, "_witnesses", lambda conn, url: [dead, alive])
+        r = client.post("/api/admin/network-check", headers=login("admin")).json()
+        assert [x["reachable"] for x in r["results"]] == [False, True] and r["warning"] is None and status()["warning"] is None
+        assert noted("network_check_recovered") == 1 and noted("network_check_run") == 2
+    finally:
+        up.shutdown()
+        up.server_close()
+        down.close()
