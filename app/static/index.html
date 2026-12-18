@@ -115,6 +115,7 @@
       <button data-view="chat" class="active">Chat</button>
       <button data-view="knowledge">Knowledge</button>
       <button data-view="memory">Memory</button>
+      <button data-view="connect">Connect</button>
       <button data-view="admin" id="adminNav" class="hidden">Admin</button>
     </nav>
     <div id="convs"></div>
@@ -165,6 +166,20 @@
       <h2>Memory</h2>
       <p class="sub">Things the assistant has been asked to remember that are visible to you. Ask it in chat to "remember that ...".</p>
       <div class="card"><table><thead><tr><th>Memory</th><th>Scope</th><th>Saved by</th><th></th></tr></thead><tbody id="memRows"></tbody></table></div>
+    </div></div>
+
+    <div class="view hidden" id="view-connect"><div class="wrap">
+      <h2>Connect an AI assistant</h2>
+      <p class="sub" id="mcpNote"></p>
+      <div class="card hidden" id="mcpCard">
+        <p>Address to give your assistant (an MCP server, Streamable HTTP): <code id="mcpUrl"></code></p>
+        <form id="mcpForm" style="display:flex;gap:8px;margin:12px 0">
+          <input id="mcpName" placeholder="What is this token for? e.g. Claude on my laptop" maxlength="60" required style="flex:1">
+          <button class="primary">Create token</button>
+        </form>
+        <div class="notice hidden" id="mcpNew"></div>
+        <table><thead><tr><th>Token</th><th>Created</th><th>Last used</th><th>Expires</th><th></th></tr></thead><tbody id="mcpRows"></tbody></table>
+      </div>
     </div></div>
 
     <div class="view hidden" id="view-admin"><div class="wrap" style="max-width:1000px">
@@ -380,6 +395,17 @@ async function loadKnowledge() {
     state.user.teams.map((t) => `<option value="team:${esc(t)}">Team: ${esc(t)}</option>`).join("") +
     `<option value="role:${esc(state.user.role)}">Role: ${esc(state.user.role)}</option>`;
 }
+async function loadConnect() {
+  const c = await api("/api/tokens");
+  $("mcpCard").classList.toggle("hidden", !c.enabled);
+  $("mcpNote").textContent = c.enabled
+    ? `Another AI assistant can search Company Brain as you, over MCP. It sees only what you may see, and nothing above ${c.max_classification}. It can read, not change anything. What it reads goes to that assistant and its provider. A token stands for you: treat it like a password. Tokens last ${c.days} days.`
+    : "Connecting other AI assistants (MCP) is switched off here. An administrator can switch it on with CB_MCP=on.";
+  $("mcpUrl").textContent = c.url || location.origin + "/mcp";
+  const day = (v) => v ? esc(String(typeof v === "number" ? new Date(v * 1000).toISOString() : v).slice(0, 10)) : "never";
+  $("mcpRows").innerHTML = c.tokens.map((t) => `<tr><td>${esc(t.name)}</td><td>${day(t.created_at)}</td><td>${day(t.last_used_at)}</td><td>${day(t.expires_at)}</td>
+    <td><button class="link" data-revoke="${t.id}">Revoke</button></td></tr>`).join("") || '<tr><td colspan="5">No tokens yet.</td></tr>';
+}
 async function loadMemory() {
   const items = await api("/api/memories");
   $("memRows").innerHTML = items.map((m) => `<tr><td>${esc(m.content)}</td><td>${esc(m.scope)}${m.team ? ": " + esc(m.team) : ""} ${tag(m.classification, m.classification_label)}</td>
@@ -545,6 +571,7 @@ function show(view) {
   $("composer").classList.toggle("hidden", view !== "chat");
   if (view === "knowledge") loadKnowledge();
   if (view === "memory") loadMemory();
+  if (view === "connect") loadConnect();
   if (view === "admin") loadAdmin();
 }
 
@@ -571,7 +598,7 @@ async function start() {
 }
 function signOut() {
   sessionStorage.removeItem("cb_token"); state.token = null; state.user = null; state.conv = null;
-  $("thread").innerHTML = ""; $("emptyState").classList.remove("hidden");
+  $("thread").innerHTML = ""; $("emptyState").classList.remove("hidden"); $("mcpNew").innerHTML = ""; $("mcpNew").classList.add("hidden");
   $("app").classList.add("hidden"); $("login").classList.remove("hidden"); show("chat"); start();
 }
 
@@ -585,6 +612,15 @@ $("loginForm").addEventListener("submit", async (e) => {
 $("chatForm").addEventListener("submit", (e) => { e.preventDefault(); send($("msg").value); });
 $("msg").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send($("msg").value); } });
 $("signOut").addEventListener("click", signOut);
+$("mcpForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const t = await api("/api/tokens", { method: "POST", body: { name: $("mcpName").value } });
+    $("mcpName").value = ""; $("mcpNew").classList.remove("hidden");
+    $("mcpNew").innerHTML = `Copy this token now. It is shown once and cannot be shown again:<br><code style="user-select:all">${esc(t.token)}</code>`;
+    loadConnect();
+  } catch (err) { alert(err.message); }
+});
 $("dlgClose").addEventListener("click", () => $("docDialog").close());
 $("docForm").addEventListener("submit", async (e) => {
   e.preventDefault(); $("docError").textContent = "";
@@ -596,7 +632,7 @@ $("docForm").addEventListener("submit", async (e) => {
   } catch (err) { $("docError").textContent = err.message; }
 });
 document.addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-view],[data-q],[data-doc],[data-conv],[data-rate],[data-del],[data-forget],[data-sync],[data-approve],[data-cancel],[data-fix],[data-outcome],[data-advisory],[data-fact],[data-share],[data-totem-off],[data-totem-edit],[data-rc-check],[data-rc-compare],[data-rc-save]");
+  const t = e.target.closest("[data-view],[data-q],[data-doc],[data-conv],[data-rate],[data-del],[data-forget],[data-sync],[data-approve],[data-cancel],[data-fix],[data-outcome],[data-advisory],[data-revoke],[data-fact],[data-share],[data-totem-off],[data-totem-edit],[data-rc-check],[data-rc-compare],[data-rc-save]");
   if (!t) return;
   if (t.dataset.rcCheck) { showReceiptCheck(t.dataset.rcCheck, null); return; }
   if (t.dataset.rcCompare) { $("receiptFile").dataset.partner = t.dataset.rcCompare; $("receiptFile").value = ""; $("receiptFile").click(); return; }
@@ -629,6 +665,10 @@ document.addEventListener("click", async (e) => {
   if (t.dataset.advisory) {
     const [id, action] = t.dataset.advisory.split("|");
     try { showCommunity(await api(`/api/admin/community/advisories/${id}`, { method: "POST", body: { action } })); } catch (err) { alert(err.message); }
+    return;
+  }
+  if (t.dataset.revoke) {
+    try { await api("/api/tokens/" + t.dataset.revoke, { method: "DELETE" }); $("mcpNew").classList.add("hidden"); loadConnect(); } catch (err) { alert(err.message); }
     return;
   }
   if (t.dataset.fix) {

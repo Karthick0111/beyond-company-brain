@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import actions, agent, audit, bots, community, housekeeping, mailer, receipts, totem, chat as chat_mod, db, federation, guardrails, knowledge, memory, security, seed, sso, sync
+from . import actions, agent, audit, bots, community, housekeeping, mcp_server, mailer, receipts, totem, chat as chat_mod, db, federation, guardrails, knowledge, memory, security, seed, sso, sync
 from .access import CLASSIFICATIONS, Principal, label, load_principal
 from .config import settings
 
@@ -46,7 +46,11 @@ async def lifespan(_: FastAPI):
     sync.start_scheduler()
     totem.start_worker()
     mailer.start_worker()
-    yield
+    mcp_app, sessions = mcp_server.build()
+    _mcp["app"] = mcp_app
+    async with sessions.run():
+        yield
+    _mcp["app"] = None
     housekeeping.stop()
     mailer.stop_worker()
     totem.stop_worker()
@@ -66,7 +70,23 @@ def _backfill_vectors() -> None:
         conn.close()
 
 
+_mcp: dict = {"app": None}  # the MCP endpoint, built when the app starts
+
+
+class _McpDoor:
+    """Hands /mcp to the MCP server exactly as it arrives (no redirect: MCP clients post to the address they were given)."""
+
+    def __init__(self, rest):
+        self.rest = rest
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope.get("path") in ("/mcp", "/mcp/") and _mcp["app"] is not None:
+            return await _mcp["app"]({**scope, "path": "/", "raw_path": b"/"}, receive, send)
+        await self.rest(scope, receive, send)
+
+
 app = FastAPI(title="Company Brain", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
+app.add_middleware(_McpDoor)
 
 
 # ---------- dependencies ----------
@@ -368,6 +388,34 @@ def memories(p: Principal = Depends(current_user), conn: sqlite3.Connection = De
         m["mine"] = m.pop("created_by") == p.id
         m["keep_days"] = settings.memory_keep_days  # deleted this long after last_used_at; 0 = kept until someone deletes it
     return items
+
+
+class TokenIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+
+
+@app.get("/api/tokens")
+def tokens(p: Principal = Depends(current_user), conn: sqlite3.Connection = Depends(get_conn)):
+    """This person's tokens for connecting another AI assistant over MCP (never the token values)."""
+    return {"enabled": settings.mcp, "url": (settings.public_url or "") + "/mcp", "max_classification": label(settings.mcp_max_classification),
+            "days": settings.mcp_token_days, "tokens": mcp_server.list_tokens(conn, p)}
+
+
+@app.post("/api/tokens")
+def create_token(body: TokenIn, p: Principal = Depends(current_user), conn: sqlite3.Connection = Depends(get_conn)):
+    if not settings.mcp:
+        raise HTTPException(404, "MCP is switched off here.")
+    try:
+        return mcp_server.create_token(conn, p, body.name)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.delete("/api/tokens/{token_id}")
+def revoke_token(token_id: int, p: Principal = Depends(current_user), conn: sqlite3.Connection = Depends(get_conn)):
+    if not mcp_server.revoke_token(conn, p, token_id):
+        raise HTTPException(404, "Token not found")
+    return {"ok": True}
 
 
 @app.delete("/api/memories/{memory_id}")

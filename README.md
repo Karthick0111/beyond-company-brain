@@ -20,6 +20,8 @@ person asking, or the company that answers. It reaches them through a connector 
   See [Connectors](#connectors).
 - **Search by meaning and by keyword**, with sources cited on every answer. See [Search](#search).
 - **Single sign-on**, and **Slack and Teams bots** that answer only in a private chat.
+- **An MCP server**, so another AI assistant can search it as you, under the same rules. See
+  [Use it from another AI assistant (MCP)](#use-it-from-another-ai-assistant-mcp).
 - **Actions with approval.** It can draft a ticket; a person approves before anything is created.
 - **Responsible AI.** Redaction of secrets and personal data, defence against instructions
   hidden in documents, an audit log, rate limits, and a leak test you can run yourself. See
@@ -623,6 +625,54 @@ identical.
 Both bots need Company Brain reachable from the internet over HTTPS. They have been tested
 against simulated Slack and Bot Framework services only.
 
+## Use it from another AI assistant (MCP)
+
+Company Brain can be an [MCP](https://modelcontextprotocol.io) server: Claude, or any other
+assistant that speaks MCP, connects to `<your URL>/mcp` and searches the company's knowledge
+on one person's behalf. Set `CB_MCP=on`; it is off by default, because what a tool returns
+goes to that assistant and so to its provider, which is the company's call to make.
+
+| Tool | What it does |
+|---|---|
+| `search_knowledge` | Passages from documents the person may read, by keyword and meaning |
+| `read_document` | One full document by id; "not found" if it is missing or not theirs to read |
+| `recall_memory` | Remembered facts the person may see |
+
+- **A personal token, not a shared key.** Each person makes their own under **Connect** in
+  the app. It is shown once, stored only as a hash, lasts `CB_MCP_TOKEN_DAYS` (default 90),
+  can be revoked, and opens `/mcp` and nothing else.
+- **The same access rules, checked on every call.** The person is looked up fresh each time,
+  so a team change or a deactivated account applies at once.
+- **One more ceiling.** Nothing above `CB_MCP_MAX_CLASSIFICATION` (default Internal) is
+  served here, whatever the person's clearance. An HR manager who can read salary bands in
+  the app does not get them through an outside assistant unless you raise it.
+- **Read-only.** Nothing is created, sent to other companies, or remembered through this door.
+- **The usual protections.** Secrets are redacted, documents are handed over labelled as
+  content with a warning on any that contain text aimed at an AI, every call is in the audit
+  log under the person's name and counts towards their rate limit, and requests naming an
+  unexpected host are refused.
+
+Connect Claude Code, for example:
+
+```bash
+claude mcp add --transport http company-brain https://brain.example.com/mcp --header "Authorization: Bearer <your token>"
+```
+
+Try it locally (starts one company and connects with the official MCP client):
+
+    uv run python -m twoco.mcp_demo
+
+Limits, plainly:
+
+- Authentication is a bearer token in a header. The OAuth sign-in flow that MCP defines for
+  remote servers is not implemented, so assistants that only support that flow (some hosted
+  connector directories) cannot connect yet.
+- It has been tested with the official MCP Python SDK's client (version 2.3), not yet with
+  Claude or another assistant end to end.
+- The other assistant decides what to do with what it reads. The label and warning on a
+  document are advice to it, not a control; the controls are what it is never given.
+- A token on a lost laptop works until it is revoked or expires.
+
 ## Actions with approval
 
 The assistant can propose creating a ticket in Jira, GitHub, Linear or ServiceNow. It can never create one:
@@ -958,6 +1008,9 @@ app/explain.py     independent access rules: admin access check and leak-test or
 app/leakcheck.py   every person x every document leak test
 twoco/             two-company demo and fault-injection benchmark
 app/memory.py      scoped, classified memory
+app/mcp_server.py  MCP server at /mcp: personal tokens and three read-only tools
+app/community.py   anonymous help from similar companies: relay, track records, early warning
+app/housekeeping.py  hourly cleanup of what is no longer needed
 app/sso.py         OpenID Connect sign-in
 app/connectors/    Google Drive, Slack, Confluence, Notion, Jira, GitHub, Linear, Microsoft Teams, SharePoint/OneDrive, ServiceNow and email, plus the shared sync rules (base.py)
 app/sync.py        runs connectors: scheduler, admin trigger, CLI

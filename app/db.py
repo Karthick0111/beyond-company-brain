@@ -250,6 +250,16 @@ CREATE TABLE IF NOT EXISTS bot_outbox (
     last_error      TEXT NOT NULL DEFAULT ''
 );
 -- Event ids already handled, so a redelivered message is answered once.
+-- Personal tokens for /mcp. Only a hash is stored; the token itself is shown once, when it is made.
+CREATE TABLE IF NOT EXISTS access_tokens (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name         TEXT NOT NULL,
+    token_sha256 TEXT NOT NULL UNIQUE,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    expires_at   REAL NOT NULL,
+    last_used_at TEXT
+);
 CREATE TABLE IF NOT EXISTS bot_events (
     id          TEXT PRIMARY KEY,
     received_at TEXT NOT NULL DEFAULT (datetime('now'))

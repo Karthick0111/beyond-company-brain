@@ -75,6 +75,9 @@ class Settings:
     demo_password: str
     # Sign-in
     public_url: str  # e.g. https://brain.example.com (required for SSO)
+    mcp: bool  # serve /mcp so other AI assistants can search on a person's behalf
+    mcp_max_classification: int  # nothing above this leaves through /mcp, whatever the person's clearance
+    mcp_token_days: int
     password_login: bool
     oidc_issuer: str
     oidc_client_id: str
@@ -238,6 +241,9 @@ class Settings:
             federation_inbound_per_minute=int(os.environ.get("CB_FEDERATION_INBOUND_PER_MIN", "30")),
             demo_password=os.environ.get("CB_DEMO_PASSWORD", ""),
             public_url=os.environ.get("CB_PUBLIC_URL", "").rstrip("/"),
+            mcp=os.environ.get("CB_MCP", "off").strip().lower() in ("on", "1", "true", "yes"),
+            mcp_max_classification=min(3, max(0, int(os.environ.get("CB_MCP_MAX_CLASSIFICATION", "1")))),
+            mcp_token_days=min(366, max(1, int(os.environ.get("CB_MCP_TOKEN_DAYS", "90")))),
             password_login=_bool("CB_PASSWORD_LOGIN", True),
             oidc_issuer=os.environ.get("CB_OIDC_ISSUER", "").rstrip("/"),
             oidc_client_id=os.environ.get("CB_OIDC_CLIENT_ID", ""),
