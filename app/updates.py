@@ -32,9 +32,9 @@ _ASK = re.compile(
     r"\b(?:on|about|with|for|of|in|regarding)\s+(?P<topic>[^?.!\n]{2,120})",
     re.I,
 )
-_LEAD = re.compile(r"^(?:the|our|my|a|an|this|that|project|initiative|programme|program|workstream)\s+", re.I)
+_LEAD = re.compile(r"^(?:the|our|my|a|an|this|that|project|initiative|programme|program|workstream|latest|update|updates|status|progress|on|of|about)\s+", re.I)
 _TAIL = re.compile(
-    r"\s+(?:project|initiative|workstream|please|thanks|right now|so far|lately|recently|today|this (?:week|month|quarter|sprint)|"
+    r"\s+(?:project|initiative|workstream|update|updates|status|progress|please|thanks|right now|so far|lately|recently|today|this (?:week|month|quarter|sprint)|"
     r"(?:in|over|for) the (?:last|past) \d+ days?|(?:last|past) \d+ days?|since (?:last|yesterday)\b.*)$", re.I)
 _NOT_A_TOPIC = {"team", "reports", "report", "direct reports", "people", "staff", "group", "subordinates", "work", "plate", "it", "this", "that", "things"}
 
@@ -57,12 +57,19 @@ def asked(message: str) -> tuple[str, int | None] | None:
         days = 30
     elif "this quarter" in lower:
         days = 90
-    topic = found.group("topic").strip(" \t\"'`,;:")
-    for _ in range(3):
-        topic = _TAIL.sub("", _LEAD.sub("", topic)).strip(" \t\"'`,;:")
+    topic = clean(found.group("topic"))
     if len(topic) < 2 or topic.lower() in _NOT_A_TOPIC:
         return None
     return topic, days
+
+
+def clean(topic: str) -> str:
+    """The topic without filler around it: "the Kestrel project" and "project Kestrel" are both "Kestrel".
+    Left in, a word like "project" would make only the documents that happen to contain it count as a match."""
+    topic = str(topic or "").strip(" \t\"'`,;:?.!")
+    for _ in range(3):
+        topic = _TAIL.sub("", _LEAD.sub("", topic)).strip(" \t\"'`,;:?.!")
+    return topic
 
 
 def _day(value: str | None) -> str:
@@ -74,6 +81,7 @@ def topic_update(conn: sqlite3.Connection, p: Principal, topic: str, days: int |
     exists it returns the newest older items and says so, rather than nothing."""
     days = max(1, min(int(days or settings.topic_update_days), 365))
     since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d")
+    topic = clean(topic) or str(topic or "").strip()
     hits = knowledge.search(conn, p, topic, k=CANDIDATES)
     strong = [h for h in hits if h.get("match") != "weak"]
     docs: dict[int, dict] = {}

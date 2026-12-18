@@ -320,8 +320,9 @@ Limits to know about:
 - **Without Claude connected**, the update is a dated list rather than a written summary, and
   the question is recognised by its wording ("latest", "status", "progress", "where are we",
   "catch me up" followed by "on", "of", "with" or "about" and a topic). Other phrasings fall
-  back to ordinary search. The written summary has never been exercised here, because this
-  machine has no Claude credentials.
+  back to ordinary search. The written summary has been run once against sample data with
+  Claude connected, for two people with different access; it is not covered by the automated
+  tests, which run without a model.
 - A person who is not a manager can still search for items they are allowed to read, and an
   item's text may name who it is assigned to. The reporting line guards the collected update
   on a person, not each source's own visibility.

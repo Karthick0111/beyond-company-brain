@@ -61,6 +61,12 @@ def test_newest_first_across_sources_and_only_what_each_person_may_read(conn, wh
     assert (first["status"], first["when"]) == ("In Progress", ago(2, "%Y-%m-%d"))
 
 
+def test_filler_words_around_the_name_do_not_change_the_answer(conn, who, kestrel):
+    plain = titles(conn, who, "alice")
+    for said in ("project Kestrel", "the Kestrel project", "Kestrel project status", "latest update on project Kestrel"):
+        assert titles(conn, who, "alice", topic=said) == plain, said
+
+
 def test_nothing_recent_says_so_and_shows_the_newest_older_items(conn, who, kestrel):
     update = updates.topic_update(conn, who("erin"), "Kestrel", days=1)
     assert update["older"] and [i["title"] for i in update["items"]][0] == "KES-1: Kestrel checkout redesign"
