@@ -109,6 +109,15 @@ class Settings:
     github_lookback_days: int
     github_classification: int
     github_api_url: str
+    email_provider: str  # microsoft | google
+    email_mailboxes: str  # "it-help@co.com=team:it; announce@co.com=everyone; someone@co.com"
+    email_tenant_id: str
+    email_client_id: str
+    email_client_secret: str
+    email_service_account_file: str
+    email_lookback_days: int
+    email_max_messages: int  # per mailbox, newest first
+    email_classification: int
     servicenow_url: str
     servicenow_username: str
     servicenow_password: str
@@ -254,6 +263,15 @@ class Settings:
             github_lookback_days=int(os.environ.get("CB_GITHUB_LOOKBACK_DAYS", "365")),
             github_classification=int(os.environ.get("CB_GITHUB_CLASSIFICATION", "1")),
             github_api_url=os.environ.get("CB_GITHUB_API_URL", "https://api.github.com"),
+            email_provider=os.environ.get("CB_EMAIL_PROVIDER", "").strip().lower(),
+            email_mailboxes=os.environ.get("CB_EMAIL_MAILBOXES", ""),
+            email_tenant_id=os.environ.get("CB_EMAIL_TENANT_ID", "").strip(),
+            email_client_id=os.environ.get("CB_EMAIL_CLIENT_ID", "").strip(),
+            email_client_secret=os.environ.get("CB_EMAIL_CLIENT_SECRET", ""),
+            email_service_account_file=os.environ.get("CB_EMAIL_SERVICE_ACCOUNT_FILE", "").strip(),
+            email_lookback_days=int(os.environ.get("CB_EMAIL_LOOKBACK_DAYS", "90")),
+            email_max_messages=int(os.environ.get("CB_EMAIL_MAX_MESSAGES", "5000")),
+            email_classification=int(os.environ.get("CB_EMAIL_CLASSIFICATION", "1")),
             servicenow_url=os.environ.get("CB_SERVICENOW_URL", "").rstrip("/"),
             servicenow_username=os.environ.get("CB_SERVICENOW_USERNAME", ""),
             servicenow_password=os.environ.get("CB_SERVICENOW_PASSWORD", ""),

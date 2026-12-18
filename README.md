@@ -135,6 +135,9 @@ settings on every sync. They never widen access: anything they can't interpret i
 | GitHub: public repository | everyone |
 | Linear: issue in a public team | every active workspace member, plus guests added to that team |
 | Linear: issue in a private team | that team's members only |
+| Email: message in a mailbox you named | the people in its From, To and Cc, the mailbox's owner, and the audience you declared for that mailbox |
+| Email: distribution list in To or Cc, Bcc | grants nobody |
+| Email: marked Private, Personal or Confidential by its sender | not indexed |
 | ServiceNow: knowledge article | people named by the knowledge base's and the article's Can Read criteria (directly, by group or by role), minus Cannot Read |
 | ServiceNow: criteria by company, department, location or script | Can Read: grants nobody. Cannot Read: the article is not indexed |
 | ServiceNow: knowledge base with no read criteria | not indexed, unless you list it in `CB_SERVICENOW_OPEN_KNOWLEDGE_BASES` |
@@ -162,7 +165,7 @@ are still subject to the clearance rule via `CB_GDRIVE_CLASSIFICATION` / `CB_SLA
 
 A sync that fails is retried after 1, 5 and then 15 minutes, per source, so one outage does not
 push content towards the staleness limit. Syncs run every `CB_SYNC_INTERVAL_MINUTES`, from **Admin → Connectors → Sync now**, or with
-`python -m app.sync gdrive|slack|confluence|notion|jira|github|linear|msteams|sharepoint|servicenow|all`.
+`python -m app.sync gdrive|slack|confluence|notion|jira|github|linear|msteams|sharepoint|servicenow|email|all`.
 
 **Google Drive setup**
 
@@ -239,6 +242,48 @@ repositories here, and the sync notes list those logins so you can add them to t
 Public repositories are readable by every Company Brain user. A repository whose access list
 can't be read is skipped. For GitHub Enterprise Server set `CB_GITHUB_API_URL`. Tested against a
 simulated GitHub only.
+
+**Email setup (Microsoft 365 or Gmail)**
+
+Email is the most personal source here, so nothing is indexed until you name mailboxes, and
+only those are ever asked for. Shared mailboxes (a help desk address, announcements) are the
+intended use; a personal mailbox can be named, but that should be that person's decision.
+
+1. Name the mailboxes, each with an optional audience (`team:`, `role:`, `email:`, `everyone`):
+
+       CB_EMAIL_MAILBOXES=it-help@acme.com=team:it; announce@acme.com=everyone; ops@acme.com
+
+2. **Microsoft 365:** `CB_EMAIL_PROVIDER=microsoft`, with an Entra app registration
+   (`CB_EMAIL_TENANT_ID`, `CB_EMAIL_CLIENT_ID`, `CB_EMAIL_CLIENT_SECRET`) that has the `Mail.Read`
+   application permission. **That permission can read every mailbox in the tenant unless you
+   restrict it.** Limit the app to the named mailboxes in Exchange Online (an application
+   access policy, or RBAC for Applications) so the restriction does not rest on this
+   connector's good behaviour.
+3. **Gmail:** `CB_EMAIL_PROVIDER=google`, with a service account (`CB_EMAIL_SERVICE_ACCOUNT_FILE`)
+   that has domain-wide delegation for `https://www.googleapis.com/auth/gmail.readonly`. Domain-wide
+   delegation cannot be limited to some mailboxes, so the key file can read any mailbox in the
+   domain: guard it accordingly.
+4. Optionally: `CB_EMAIL_LOOKBACK_DAYS` (default 90), `CB_EMAIL_MAX_MESSAGES` per mailbox
+   (default 5000, newest first), `CB_EMAIL_CLASSIFICATION`.
+
+Each message is one document: who it was from and to, the date, and the text. A message is
+found by the people who sent or received it (From, To, Cc, matched by email to Company Brain
+accounts), by the mailbox's owner if the mailbox is a person's, and by the audience you
+declared for that mailbox. Distribution lists are not expanded and Bcc is not read, so they
+grant nobody. A message that reaches nobody by these rules is not indexed. An audience that is
+misspelt or names an unknown team drops the whole mailbox rather than guessing.
+
+Never indexed: drafts, junk, deleted items, attachments, and anything its sender marked
+Private, Personal or Confidential. Deleting a message from the mailbox removes it here at the
+next sync. If two named mailboxes hold the same message, it appears once per mailbox, each
+with that mailbox's readers.
+
+Limits: replies quote earlier messages, so a reader of the last message in a thread sees
+whatever was quoted to them, as they did in their mail client. Mail from outside is untrusted
+text: the usual check for instructions aimed at an AI applies, and From headers can be forged.
+Gmail needs one request per message, so a first sync of a large mailbox is slow. Tested
+against simulated mailboxes only; neither the Microsoft Graph nor the Gmail calls have been
+run against the real services.
 
 **ServiceNow setup**
 
@@ -722,7 +767,7 @@ What this does not hide, and other limits:
   search-strength check, plus, for a report that something is broken, whether a passage reads
   like a fix. Neither has been tried with Claude writing the answers.
 - Ticket history comes from the ServiceNow, Jira, GitHub and Linear connectors and from
-  recorded fixes. There is no email connector. With ServiceNow, route tickets with
+  recorded fixes; the email connector adds the mailboxes you name. With ServiceNow, route tickets with
   `CB_HELPDESK_ROUTES` such as `vpn=servicenow:network,default=servicenow:service desk`.
 
 Try it (four local instances and a stand-in network and ticket system):
@@ -778,7 +823,7 @@ app/leakcheck.py   every person x every document leak test
 twoco/             two-company demo and fault-injection benchmark
 app/memory.py      scoped, classified memory
 app/sso.py         OpenID Connect sign-in
-app/connectors/    Google Drive, Slack, Confluence, Notion, Jira, GitHub, Linear, Microsoft Teams, SharePoint/OneDrive and ServiceNow, plus the shared sync rules (base.py)
+app/connectors/    Google Drive, Slack, Confluence, Notion, Jira, GitHub, Linear, Microsoft Teams, SharePoint/OneDrive, ServiceNow and email, plus the shared sync rules (base.py)
 app/sync.py        runs connectors: scheduler, admin trigger, CLI
 app/agent.py       Claude tool loop (search, read, remember, recall) and search-only fallback
 app/guardrails.py  redaction and injection flagging
@@ -792,7 +837,7 @@ tests/             access-control test suite:  uv run pytest
 - Set a strong `CB_SECRET_KEY`, turn off `CB_SEED_DEMO`, and serve behind HTTPS.
 - Turn on SSO and then set `CB_PASSWORD_LOGIN=0`. SAML-only providers and SCIM deprovisioning
   are not supported yet.
-- The connectors have been tested against simulated Drive, Slack, Confluence, Notion, Jira, GitHub, Linear, Microsoft Teams, SharePoint/OneDrive and ServiceNow APIs, not live
+- The connectors have been tested against simulated Drive, Slack, Confluence, Notion, Jira, GitHub, Linear, Microsoft Teams, SharePoint/OneDrive, ServiceNow and email APIs, not live
   workspaces. Run a first sync on a small shared drive / one channel / one space and check the
   sync notes.
 - Permission changes at the source take effect at the next sync, not instantly.

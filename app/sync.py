@@ -1,5 +1,5 @@
 """Runs connectors: on a schedule, when an admin asks, or from the command line
-(`python -m app.sync gdrive|slack|confluence|notion|jira|github|linear|msteams|sharepoint|servicenow|all [--retry-failed]`). Every run is recorded in connector_runs.
+(`python -m app.sync gdrive|slack|confluence|notion|jira|github|linear|msteams|sharepoint|servicenow|email|all [--retry-failed]`). Every run is recorded in connector_runs.
 
 Files that could not be indexed are remembered and skipped without downloading
 until they change at the source; --retry-failed forgets that and tries them all again."""
@@ -13,6 +13,7 @@ import time
 
 from . import db
 from .config import settings
+from .connectors import email as email_connector
 from .connectors import confluence, gdrive, github, jira, linear, msteams, notion, servicenow, sharepoint, slack
 from .connectors.base import SyncStats, apply_sync, forget_failures, replace_group_members
 
@@ -28,6 +29,7 @@ CONNECTORS = {
     msteams.NAME: {"label": "Microsoft Teams", "module": msteams},
     sharepoint.NAME: {"label": "SharePoint and OneDrive", "module": sharepoint},
     servicenow.NAME: {"label": "ServiceNow", "module": servicenow},
+    email_connector.NAME: {"label": "Email", "module": email_connector},
 }
 _locks = {name: threading.Lock() for name in CONNECTORS}
 
@@ -84,7 +86,14 @@ def run_servicenow(conn, api, stats: SyncStats) -> None:
     apply_sync(conn, servicenow.NAME, servicenow.collect(api, stats, emails), stats)
 
 
-_RUNNERS = {servicenow.NAME: run_servicenow, gdrive.NAME: run_gdrive, slack.NAME: run_slack, confluence.NAME: run_confluence, notion.NAME: run_notion,
+def run_email(conn, api, stats: SyncStats) -> None:
+    teams = {r["name"].lower(): r["id"] for r in conn.execute("SELECT id, name FROM teams")}
+    roles = {r["name"].lower(): r["name"] for r in conn.execute("SELECT name FROM roles")}
+    emails = [r["email"] for r in conn.execute("SELECT email FROM users WHERE active = 1")]
+    apply_sync(conn, email_connector.NAME, email_connector.collect(api, stats, teams, roles, emails), stats)
+
+
+_RUNNERS = {email_connector.NAME: run_email, servicenow.NAME: run_servicenow, gdrive.NAME: run_gdrive, slack.NAME: run_slack, confluence.NAME: run_confluence, notion.NAME: run_notion,
             linear.NAME: run_linear, msteams.NAME: run_msteams, sharepoint.NAME: run_sharepoint, jira.NAME: run_jira, github.NAME: lambda conn, api, stats: apply_sync(conn, github.NAME, github.collect(api, stats), stats)}
 
 

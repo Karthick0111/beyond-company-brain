@@ -211,7 +211,7 @@ def test_bot_removed_from_channel_removes_its_content(conn, who, slack_api):
 def test_connector_status_endpoint(client, login):
     assert client.get("/api/admin/connectors", headers=login("alice")).status_code == 403
     data = client.get("/api/admin/connectors", headers=login("admin")).json()
-    assert [c["name"] for c in data["connectors"]] == ["gdrive", "slack", "confluence", "notion", "jira", "github", "linear", "msteams", "sharepoint", "servicenow"]
+    assert [c["name"] for c in data["connectors"]] == ["gdrive", "slack", "confluence", "notion", "jira", "github", "linear", "msteams", "sharepoint", "servicenow", "email"]
     assert all(c["configured"] is False for c in data["connectors"])
     assert client.post("/api/admin/connectors/slack/sync", headers=login("admin")).status_code == 400
 
