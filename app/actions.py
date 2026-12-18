@@ -111,7 +111,8 @@ def _expire(conn: sqlite3.Connection) -> None:
     conn.execute(f"UPDATE actions SET status = 'expired', decided_at = datetime('now') WHERE status = 'pending' AND created_at < datetime('now', '-{EXPIRY_HOURS} hours')")
 
 
-def propose(conn: sqlite3.Connection, p: Principal, kind: str, target: str, title: str, body: str, taint: int = 0, flagged: bool = False) -> dict:
+def propose(conn: sqlite3.Connection, p: Principal, kind: str, target: str, title: str, body: str, taint: int = 0, flagged: bool = False,
+            origin: str = "") -> dict:
     """Record a proposal. Nothing leaves Company Brain here."""
     if p.partner_id is not None:
         raise ActionError("not available")
@@ -124,6 +125,7 @@ def propose(conn: sqlite3.Connection, p: Principal, kind: str, target: str, titl
         raise ActionError("You already have several proposals waiting. Approve or cancel some first.")
     warning = ("The assistant read content that looks like instructions aimed at an AI just before proposing this. "
                "Check that it is something you actually asked for.") if flagged else ""
+    warning = " ".join(x for x in (origin, warning) if x)
     cur = conn.execute("INSERT INTO actions (user_id, kind, target, title, body, warning) VALUES (?, ?, ?, ?, ?, ?)", (p.id, kind, target, title, body, warning))
     conn.commit()
     audit.log(conn, p.id, "action_proposed", action_id=cur.lastrowid, kind=kind, target=target, title=title, flagged=flagged)
@@ -155,12 +157,22 @@ def attach(conn: sqlite3.Connection, ids: list[int], conversation_id: int, messa
     conn.commit()
 
 
+def _decided(conn: sqlite3.Connection, action: dict) -> None:
+    """If a partner company asked for this over Totem, tell them the outcome. Never blocks the decision."""
+    try:
+        from . import totem
+        totem.action_decided(conn, action)
+    except Exception:
+        pass
+
+
 def cancel(conn: sqlite3.Connection, p: Principal, action_id: int) -> dict:
     get(conn, p, action_id)
     if conn.execute("UPDATE actions SET status = 'cancelled', decided_at = datetime('now') WHERE id = ? AND user_id = ? AND status = 'pending'",
                     (action_id, p.id)).rowcount:
         conn.commit()
         audit.log(conn, p.id, "action_cancelled", action_id=action_id)
+        _decided(conn, get(conn, p, action_id))
     return get(conn, p, action_id)
 
 
@@ -198,8 +210,10 @@ def approve(conn: sqlite3.Connection, p: Principal, action_id: int, title: str |
         conn.execute("UPDATE actions SET status = 'failed', error = ? WHERE id = ?", (f"{type(exc).__name__}: {exc}"[:300], action_id))
         conn.commit()
         audit.log(conn, p.id, "action_failed", action_id=action_id, error=type(exc).__name__)
+        _decided(conn, get(conn, p, action_id))
         return get(conn, p, action_id)
     conn.execute("UPDATE actions SET status = 'done', result_url = ?, result_ref = ? WHERE id = ?", (str(url)[:500], str(ref)[:100], action_id))
     conn.commit()
     audit.log(conn, p.id, "action_done", action_id=action_id, ref=ref, url=url)
+    _decided(conn, get(conn, p, action_id))
     return get(conn, p, action_id)

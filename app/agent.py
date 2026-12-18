@@ -11,7 +11,7 @@ import re
 import sqlite3
 from dataclasses import dataclass, field
 
-from . import actions, federation, guardrails, knowledge, memory
+from . import actions, federation, guardrails, totem, knowledge, memory
 from .access import Principal, label
 from .config import settings
 
@@ -390,7 +390,7 @@ def run_turn(
 ) -> AgentResult:
     """Answer one user message. `history` is prior plain-text turns of this user's conversation."""
     ctx = ToolContext(conn, p, taint)
-    partner_names = [r["name"] for r in federation.partners(conn)] if federation.enabled() and p.partner_id is None else []
+    partner_names = [r["name"] for r in federation.partners(conn)] if (federation.enabled() or totem.enabled()) and p.partner_id is None else []
     direct = _AT.match(message)
     if direct and direct.group(1).lower() in partner_names:
         # "@partner question": the person explicitly asked for this to go to the other company.

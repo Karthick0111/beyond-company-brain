@@ -125,7 +125,9 @@ CREATE TABLE IF NOT EXISTS partners (
     max_classification INTEGER NOT NULL DEFAULT 1,     -- highest classification they may ever receive
     outbound_max_taint INTEGER NOT NULL DEFAULT 1,     -- conversations above this may not send them questions
     enabled            INTEGER NOT NULL DEFAULT 1,
-    created_at         TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at         TEXT NOT NULL DEFAULT (datetime('now')),
+    totem_address      TEXT NOT NULL DEFAULT '',
+    contact_user_id    INTEGER
 );
 CREATE TABLE IF NOT EXISTS federation_identity (
     id          INTEGER PRIMARY KEY CHECK (id = 1),
@@ -168,6 +170,26 @@ CREATE TABLE IF NOT EXISTS actions (
     created_at      TEXT NOT NULL DEFAULT (datetime('now')),
     decided_at      TEXT
 );
+-- Messages received over Totem. The reply is stored before it is sent, so a redelivery re-sends it instead of redoing the work.
+CREATE TABLE IF NOT EXISTS totem_inbound (
+    id              TEXT PRIMARY KEY,
+    partner_id      INTEGER,
+    conversation_id TEXT NOT NULL DEFAULT '',
+    reply           TEXT,
+    state           TEXT NOT NULL DEFAULT 'working' CHECK (state IN ('working','answered','done','skipped')),
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    action_id       INTEGER,
+    received_at     TEXT NOT NULL DEFAULT (datetime('now'))
+);
+-- Questions we sent over Totem, so the reply is recognised as a reply and never answered.
+CREATE TABLE IF NOT EXISTS totem_outbound (
+    id              TEXT PRIMARY KEY,
+    partner_id      INTEGER NOT NULL,
+    message_id      TEXT NOT NULL DEFAULT '',
+    conversation_id TEXT NOT NULL,
+    reply           TEXT,
+    created_at      TEXT NOT NULL DEFAULT (datetime('now'))
+);
 CREATE TABLE IF NOT EXISTS feedback (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
@@ -198,7 +220,9 @@ _ADDED_COLUMNS = [
     ("documents", "external_id", "TEXT"),
     ("documents", "url", "TEXT NOT NULL DEFAULT ''"),
     ("documents", "external_version", "TEXT NOT NULL DEFAULT ''"),
-    ("documents", "synced_at", "TEXT"),                     # last time permissions were re-checked at the source
+    ("documents", "synced_at", "TEXT"),
+    ("partners", "totem_address", "TEXT NOT NULL DEFAULT ''"),  # their agent's address on Totem, if reached that way
+    ("partners", "contact_user_id", "INTEGER"),               # who here approves what they ask to have done                     # last time permissions were re-checked at the source
 ]
 
 

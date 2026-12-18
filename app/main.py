@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import actions, agent, audit, bots, chat as chat_mod, db, federation, guardrails, knowledge, memory, security, seed, sso, sync
+from . import actions, agent, audit, bots, totem, chat as chat_mod, db, federation, guardrails, knowledge, memory, security, seed, sso, sync
 from .access import CLASSIFICATIONS, Principal, label, load_principal
 from .config import settings
 
@@ -47,7 +47,9 @@ async def lifespan(_: FastAPI):
     if settings.embeddings != "off":
         threading.Thread(target=_backfill_vectors, daemon=True, name="embed-backfill").start()
     sync.start_scheduler()
+    totem.start_worker()
     yield
+    totem.stop_worker()
     sync.stop_scheduler()
 
 
@@ -642,6 +644,31 @@ def admin_disable_partner(name: str, p: Principal = Depends(admin_user), conn: s
         raise HTTPException(404, "No such partner")
     conn.commit()
     audit.log(conn, p.id, "partner_disabled", partner=name.lower())
+    return {"ok": True}
+
+
+class TotemPeerIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60, pattern=r"^[A-Za-z0-9_\-]+$")
+    address: str = Field(min_length=3, max_length=200)
+    max_classification: int = Field(default=1, ge=0, le=3)
+    outbound_max_taint: int = Field(default=1, ge=0, le=3)
+    contact_email: str = Field(default="", max_length=200)
+
+
+@app.get("/api/admin/totem")
+def admin_totem(_: Principal = Depends(admin_user), conn: sqlite3.Connection = Depends(get_conn)):
+    return totem.status(conn)
+
+
+@app.post("/api/admin/totem/peers", status_code=201)
+def admin_totem_peer(body: TotemPeerIn, p: Principal = Depends(admin_user), conn: sqlite3.Connection = Depends(get_conn)):
+    """Say which partner company a Totem address is. Until then that address is told only "not set up"."""
+    try:
+        totem.add_peer(conn, body.name, body.address, body.max_classification, body.outbound_max_taint, body.contact_email)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    audit.log(conn, p.id, "partner_added", partner=body.name.lower(), totem_address=body.address, max_classification=body.max_classification,
+              contact=body.contact_email)
     return {"ok": True}
 
 

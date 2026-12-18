@@ -482,6 +482,36 @@ The connector's credentials need permission to create issues (for example GitHub
 has been tried against a stand-in Jira only; the GitHub and Linear calls are untested against
 the real services.
 
+## Totem (agent network)
+
+Company Brain can join [Totem](https://totemlayer.com), a network that carries messages between
+independently owned agents. Totem decides who may *talk* to your agent; Company Brain decides
+what a connected agent may *learn* or *cause*.
+
+- **A Totem connection alone gets nothing.** An administrator maps a Totem address to a partner
+  company (`POST /api/admin/totem/peers`). Until then that address is told only "not set up".
+- **A mapped partner is answered as that partner:** only documents shared with its
+  `partner:<name>` team, up to the classification ceiling set for it.
+- **Requests need a person.** A message starting `request:` becomes a draft that the partner's
+  named contact here must approve (see Actions with approval). The partner is told it is
+  waiting and, later, whether it was approved. Saying "it was approved" does nothing.
+- **Each message is handled once.** The reply is stored before it is sent and re-sent with the
+  same idempotency key if sending failed; the message is acknowledged only afterwards.
+- **Loops stop:** no reply at hop count 8, after 10 replies in a conversation, or beyond a
+  per-partner rate limit kept in the database. A reply to one of our questions is never answered.
+- **Asking out:** `@partner question` (or the assistant's ask_partner tool) goes over Totem when
+  the partner has a Totem address, after the same sensitivity and redaction checks.
+
+Settings: `CB_TOTEM_API_KEY` (or `CB_TOTEM_API_KEY_FILE`), `CB_TOTEM_BASE_URL`,
+`CB_TOTEM_POLL_SECONDS`, `CB_TOTEM_REQUEST_ACTION` (for example `jira:ops`).
+
+**Status: built from Totem's published docs and run only against a stand-in**
+(`twoco/fake_totem.py`), never against Totem itself. The docs give the endpoints but not the
+JSON shape of a message, so those field names are a guess, kept in one function
+(`app/totem.py: parse`). Try it with two companies and the stand-in:
+
+    uv run python -m twoco.totem_demo
+
 ## Responsible AI
 
 | Risk | What the app does |
@@ -504,6 +534,7 @@ app/embeddings.py  local embedding and reranking models
 app/chat.py        one chat turn, shared by the web app and the bots
 app/actions.py     ticket proposals that only their owner can approve
 app/bots.py        Slack and Microsoft Teams bots (private chats only)
+app/totem.py       Company Brain as an agent on the Totem network
 app/federation.py  signed question exchange with partner companies
 app/explain.py     independent access rules: admin access check and leak-test oracle
 app/leakcheck.py   every person x every document leak test

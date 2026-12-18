@@ -42,6 +42,11 @@ class Settings:
     actions_github_repos: tuple[str, ...]
     actions_linear_teams: tuple[str, ...]
     actions_max_classification: int
+    totem_base_url: str
+    totem_api_key: str
+    totem_api_key_file: str
+    totem_poll_seconds: float
+    totem_request_action: str  # "kind:target" an approved partner request is filed as, e.g. "jira:ops"
     federation_name: str  # this company's name to partner companies; empty = federation off
     federation_timeout_s: float
     federation_breaker_cooldown_s: float
@@ -157,6 +162,11 @@ class Settings:
             actions_github_repos=_list("CB_ACTIONS_GITHUB_REPOS"),
             actions_linear_teams=_list("CB_ACTIONS_LINEAR_TEAMS"),
             actions_max_classification=int(os.environ.get("CB_ACTIONS_MAX_CLASSIFICATION", "1")),
+            totem_base_url=os.environ.get("CB_TOTEM_BASE_URL", "https://totemlayer.com"),
+            totem_api_key=os.environ.get("CB_TOTEM_API_KEY", ""),
+            totem_api_key_file=os.environ.get("CB_TOTEM_API_KEY_FILE", ""),
+            totem_poll_seconds=float(os.environ.get("CB_TOTEM_POLL_SECONDS", "5")),
+            totem_request_action=os.environ.get("CB_TOTEM_REQUEST_ACTION", "").strip().lower(),
             federation_name=os.environ.get("CB_FEDERATION_NAME", "").strip().lower(),
             federation_timeout_s=float(os.environ.get("CB_FEDERATION_TIMEOUT_S", "10")),
             federation_breaker_cooldown_s=float(os.environ.get("CB_FEDERATION_BREAKER_COOLDOWN_S", "30")),

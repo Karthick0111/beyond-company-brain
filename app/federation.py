@@ -230,7 +230,9 @@ def ask(conn: sqlite3.Connection, p: Principal, partner_name: str, question: str
     """Send one question to a partner company on behalf of user `p`. Never raises: failures come
     back as {"ok": False, "error": ...} so the assistant can tell the user what happened."""
     name = partner_name.strip().lower().lstrip("@")
-    partner = conn.execute("SELECT * FROM partners WHERE name = ? AND enabled = 1", (name,)).fetchone() if enabled() else None
+    from . import totem
+
+    partner = conn.execute("SELECT * FROM partners WHERE name = ? AND enabled = 1", (name,)).fetchone() if enabled() or totem.enabled() else None
     if partner is None or p.partner_id is not None:
         return {"ok": False, "partner": name, "error": "There is no partner company by that name.", "attempts": 0}
 
@@ -251,6 +253,16 @@ def ask(conn: sqlite3.Connection, p: Principal, partner_name: str, question: str
     rid, started = str(uuid.uuid4()), time.monotonic()
     deadline = started + settings.federation_timeout_s
     error, attempts = "no attempt made", 0
+    if partner["totem_address"] and not partner["base_url"]:
+        # Reached through Totem's network instead of directly. Same checks before, same handling after.
+        out = totem.exchange(conn, partner, question, rid, deadline)
+        _breaker_record(partner["id"], out["ok"])
+        if not out["ok"]:
+            return done({"ok": False, "error": f"{name} could not be asked: {out['error']}.", "attempts": out["attempts"], "request_id": rid,
+                         "seconds": round(time.monotonic() - started, 3)})
+        answer, _ = guardrails.redact(out["answer"][:MAX_ANSWER_CHARS])
+        return done({"ok": True, "answer": answer, "sources": [], "found": True, "flagged": guardrails.looks_like_injection(answer),
+                     "attempts": out["attempts"], "request_id": rid, "via": "totem", "seconds": round(time.monotonic() - started, 3)})
     with httpx.Client(transport=transport, timeout=ATTEMPT_TIMEOUT_S) as http:
         while attempts < ATTEMPTS and time.monotonic() < deadline:
             if attempts:
