@@ -39,7 +39,7 @@ import time
 import httpx
 
 from . import actions, audit, db, guardrails
-from .access import load_principal
+from .access import label, load_principal
 from .config import settings
 
 log = logging.getLogger("company_brain.totem")
@@ -145,7 +145,11 @@ def status(conn: sqlite3.Connection) -> dict:
             out["address"] = identity().get("address", "")
         except (httpx.HTTPError, ValueError) as exc:
             out["error"] = f"Could not reach Totem ({type(exc).__name__})"
-    out["peers"] = [{"name": r["name"], "address": r["totem_address"], "enabled": bool(r["enabled"]),
+    kind = settings.totem_request_action.partition(":")[0]
+    out["requests_possible"] = bool(kind) and kind in actions.enabled()
+    out["peers"] = [{"name": r["name"], "address": r["totem_address"], "enabled": bool(r["enabled"]), "share_with_team": f"partner:{r['name']}",
+                     "max_classification": r["max_classification"], "max_classification_label": label(r["max_classification"]),
+                     "shared_documents": conn.execute("SELECT COUNT(*) AS n FROM document_acl WHERE kind = 'team' AND ref = ?", (str(r["team_id"]),)).fetchone()["n"],
                      "contact": (conn.execute("SELECT email FROM users WHERE id = ?", (r["contact_user_id"],)).fetchone() or {"email": ""})["email"]}
                     for r in conn.execute("SELECT * FROM partners WHERE totem_address != '' ORDER BY name")]
     return out

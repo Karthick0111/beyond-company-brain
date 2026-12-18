@@ -175,6 +175,17 @@
         <details id="unansweredBox" class="hidden" style="margin-top:10px"><summary class="notice">Recent questions that found nothing</summary><pre class="detail" id="unanswered" style="white-space:pre-wrap"></pre></details></div>
       <div class="card"><h3 style="margin-top:0">Partner companies <span class="notice" id="fedNote"></span></h3>
         <table><thead><tr><th>Company</th><th>Address</th><th>May receive up to</th><th>Shared documents</th><th>Status</th></tr></thead><tbody id="partnerRows"></tbody></table></div>
+      <div class="card"><h3 style="margin-top:0">Totem network <span class="notice" id="totemNote"></span></h3>
+        <p class="sub">Totem decides who may message this assistant. This list decides what each of them may learn or ask for: an address that is not listed here is told nothing.</p>
+        <table><thead><tr><th>Company</th><th>Totem address</th><th>May receive up to</th><th>Shared documents</th><th>Approves their requests</th><th>Status</th><th></th></tr></thead><tbody id="totemRows"></tbody></table>
+        <form id="totemForm" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+          <input id="tpName" placeholder="Company name" aria-label="Company name" required pattern="[A-Za-z0-9_\-]+" title="Letters, numbers, dashes and underscores" style="width:160px">
+          <input id="tpAddress" placeholder="Their Totem address" aria-label="Their Totem address" required style="flex:1;min-width:200px">
+          <select id="tpMax" aria-label="May receive up to" style="width:auto"><option value="0">Public only</option><option value="1" selected>Up to Internal</option><option value="2">Up to Confidential</option><option value="3">Up to Restricted</option></select>
+          <input id="tpContact" type="email" placeholder="Who approves their requests (optional)" aria-label="Email of the person who approves their requests" style="flex:1;min-width:220px">
+          <button>Save</button>
+        </form>
+        <div class="notice" id="totemMsg" role="status"></div></div>
       <div class="card"><h3 style="margin-top:0">People</h3>
         <table><thead><tr><th>Name</th><th>Role</th><th>Teams</th><th>Clearance</th><th>Status</th></tr></thead><tbody id="userRows"></tbody></table></div>
       <div class="card"><h3 style="margin-top:0">Connectors <span class="notice" id="connNote"></span></h3>
@@ -325,7 +336,28 @@ async function loadMemory() {
   $("memRows").innerHTML = items.map((m) => `<tr><td>${esc(m.content)}</td><td>${esc(m.scope)}${m.team ? ": " + esc(m.team) : ""} ${tag(m.classification, m.classification_label)}</td>
     <td>${esc(m.author)}</td><td>${m.mine || state.user.is_admin ? `<button class="link" data-forget="${m.id}">Forget</button>` : ""}</td></tr>`).join("") || '<tr><td colspan="4">Nothing remembered yet.</td></tr>';
 }
+async function loadTotem() {
+  let t;
+  try { t = await api("/api/admin/totem"); } catch (err) { $("totemNote").textContent = err.message; return; }
+  $("totemNote").textContent = !t.enabled ? "Off. Set CB_TOTEM_API_KEY to connect (see README)."
+    : t.error ? `${t.error} at ${t.base_url}.` : `Connected as ${t.address} at ${t.base_url}.`;
+  const approver = (p) => !p.contact ? "Nobody: requests are refused" : t.requests_possible ? esc(p.contact) : `${esc(p.contact)} <span class="notice">(requests are off: set CB_TOTEM_REQUEST_ACTION)</span>`;
+  $("totemRows").innerHTML = t.peers.map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(p.address)}</td><td>${esc(p.max_classification_label)}</td>
+    <td>${p.shared_documents} <span class="notice">(share with team ${esc(p.share_with_team)})</span></td><td>${approver(p)}</td><td>${p.enabled ? "Active" : "Disabled"}</td>
+    <td>${p.enabled ? `<button class="link" data-totem-off="${esc(p.name)}">Disable</button>` : `<button class="link" data-totem-edit='${esc(JSON.stringify(p))}'>Enable</button>`}
+      ${p.enabled ? `<button class="link" data-totem-edit='${esc(JSON.stringify(p))}'>Edit</button>` : ""}</td></tr>`).join("") || '<tr><td colspan="7">No companies listed. Nobody on Totem is answered yet.</td></tr>';
+}
+$("totemForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await api("/api/admin/totem/peers", { method: "POST", body: { name: $("tpName").value.trim(), address: $("tpAddress").value.trim(),
+      max_classification: Number($("tpMax").value), contact_email: $("tpContact").value.trim() } });
+    $("totemMsg").textContent = `Saved ${$("tpName").value.trim().toLowerCase()}. Share documents with team partner:${$("tpName").value.trim().toLowerCase()} to let them see anything.`;
+    e.target.reset(); loadAdmin();
+  } catch (err) { $("totemMsg").textContent = err.message; }
+});
 async function loadAdmin() {
+  loadTotem();
   const [users, audit, fb, conns, stats, fed] = await Promise.all([api("/api/admin/users"), api("/api/admin/audit?limit=100"), api("/api/admin/feedback"), api("/api/admin/connectors"), api("/api/admin/stats"), api("/api/admin/federation")]);
   const tile = (label, value) => `<div><div style="font-size:22px;font-weight:600">${esc(value)}</div><div class="notice">${esc(label)}</div></div>`;
   $("statTiles").innerHTML = [
@@ -339,7 +371,7 @@ async function loadAdmin() {
   $("unansweredBox").classList.toggle("hidden", !stats.recent_unanswered.length);
   $("unanswered").textContent = stats.recent_unanswered.join("\n");
   $("fedNote").textContent = fed.enabled ? `This company is "${fed.name}". Public key: ${fed.public_key}` : "Off. Set CB_FEDERATION_NAME to turn this on (see README).";
-  $("partnerRows").innerHTML = fed.partners.map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(p.base_url)}</td><td>${esc(p.max_classification_label)}</td>
+  $("partnerRows").innerHTML = fed.partners.map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(p.base_url || "through Totem")}</td><td>${esc(p.max_classification_label)}</td>
     <td>${p.shared_documents} <span class="notice">(share with team ${esc(p.share_with_team)})</span></td><td>${p.enabled ? "Active" : "Disabled"}</td></tr>`).join("") || '<tr><td colspan="5">No partner companies.</td></tr>';
   $("connNote").textContent = (conns.interval_minutes > 0 ? `Syncs every ${conns.interval_minutes} min` : "Manual sync only") +
     ` · Search: ${conns.search.mode}` + (conns.search.model ? ` (${conns.search.embedded} of ${conns.search.chunks} passages embedded)` : "");
@@ -425,8 +457,18 @@ $("docForm").addEventListener("submit", async (e) => {
   } catch (err) { $("docError").textContent = err.message; }
 });
 document.addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-view],[data-q],[data-doc],[data-conv],[data-rate],[data-del],[data-forget],[data-sync],[data-approve],[data-cancel]");
+  const t = e.target.closest("[data-view],[data-q],[data-doc],[data-conv],[data-rate],[data-del],[data-forget],[data-sync],[data-approve],[data-cancel],[data-totem-off],[data-totem-edit]");
   if (!t) return;
+  if (t.dataset.totemOff) {
+    if (!confirm(`Stop answering ${t.dataset.totemOff} on Totem?`)) return;
+    try { await api("/api/admin/partners/" + encodeURIComponent(t.dataset.totemOff), { method: "DELETE" }); $("totemMsg").textContent = `Disabled ${t.dataset.totemOff}.`; } catch (err) { $("totemMsg").textContent = err.message; }
+    loadAdmin(); return;
+  }
+  if (t.dataset.totemEdit) {
+    const p = JSON.parse(t.dataset.totemEdit);
+    $("tpName").value = p.name; $("tpAddress").value = p.address; $("tpMax").value = String(p.max_classification); $("tpContact").value = p.contact || "";
+    $("totemMsg").textContent = "Check the details and press Save."; $("tpAddress").focus(); return;
+  }
   if (t.dataset.approve || t.dataset.cancel) {
     const card = t.closest(".action"), id = t.dataset.approve || t.dataset.cancel;
     card.querySelectorAll("button").forEach((b) => (b.disabled = true));
