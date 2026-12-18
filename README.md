@@ -601,8 +601,10 @@ the receipt numbers show the real order. Repeated silence from a partner after t
 to that partner for a while (the circuit breaker). A question that could not reach the
 network at all is our own trouble and does not count against the partner. The direct route
 follows the same rule: if every attempt failed because this server has no network (no route
-out, or its name lookups are failing), the partner is not blamed; a refused connection, a
-timeout or an error from their side still counts. Try it
+out, or its name lookups are failing), the partner is not blamed; a refused connection or an
+error from their side still counts. A connection that just gets no answer is settled by
+checking whether other hosts the deployment already uses can be reached (add your own with
+`CB_NETWORK_CHECK_HOSTS`); see FEDERATION.md. Try it
 (kills and restarts each company in turn):
 
     uv run python -m twoco.outage_demo

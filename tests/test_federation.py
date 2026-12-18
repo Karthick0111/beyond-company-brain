@@ -1,5 +1,6 @@
 """Federation. The test instance is partnered with itself ("acme" <-> "acme") over a loopback
 transport, which exercises both the sending and the receiving side of the real protocol."""
+import dataclasses
 import errno
 import json
 import socket
@@ -37,6 +38,7 @@ class Loop(httpx.BaseTransport):
 @pytest.fixture()
 def fed(client, conn, who, monkeypatch):
     monkeypatch.setattr(federation, "_no_route", lambda: False)   # whatever network the tests run on
+    monkeypatch.setattr(federation, "_witnesses", lambda conn, url: [])   # and nobody outside is contacted
     pid = federation.add_partner(conn, "acme", "http://testserver", federation.public_key(conn))
     team = conn.execute("SELECT team_id FROM partners WHERE id = ?", (pid,)).fetchone()["team_id"]
     docs = [
@@ -195,5 +197,36 @@ def test_our_own_network_being_down_does_not_count_against_a_direct_partner(conn
     assert not any(paused in e for e in errors)
     errors, _ = run(OSError(errno.ECONNREFUSED, "Connection refused"))                # refused is theirs even then (a partner on this machine)
     assert paused in errors[-1]
+    # A connection that just gets no answer, while this machine still has a route out: ask whether anybody else is reachable.
+    monkeypatch.setattr(federation, "_no_route", lambda: False)
+    monkeypatch.setattr(federation, "WITNESS_TIMEOUT_S", 0.5)
+    import socketserver
+    import threading
+    up = socketserver.TCPServer(("127.0.0.1", 0), socketserver.BaseRequestHandler)
+    threading.Thread(target=up.serve_forever, daemon=True).start()
+    down = socket.socket()
+    down.bind(("127.0.0.1", 0))                                                      # bound but not listening: connections are refused
+    alive, dead = ("127.0.0.1", up.server_address[1]), ("127.0.0.1", down.getsockname()[1])
+    timeout = TimeoutError(errno.ETIMEDOUT, "timed out")
+    try:
+        monkeypatch.setattr(federation, "_witnesses", lambda conn, url: [dead, dead])
+        errors, calls = run(timeout)                                                     # nobody else reachable either: ours
+        assert all("own network connection appears to be down" in e for e in errors) and calls == len(errors) * federation.ATTEMPTS
+        monkeypatch.setattr(federation, "_witnesses", lambda conn, url: [dead, alive])
+        errors, _ = run(timeout)                                                         # somebody else answers: it is the partner
+        assert paused in errors[-1]
+        monkeypatch.setattr(federation, "_witnesses", lambda conn, url: [])
+        errors, _ = run(timeout)                                                         # nothing to compare with: counts as the partner
+        assert paused in errors[-1]
+    finally:
+        up.shutdown()
+        up.server_close()
+        down.close()
+    monkeypatch.undo()
+    # Witnesses are places already in use: other partners and listed hosts; never the partner itself or this machine.
+    federation.add_partner(conn, "other", "https://brain.other.test:8443", federation.public_key(conn))
+    monkeypatch.setattr(federation, "settings", dataclasses.replace(federation.settings, oidc_issuer="https://login.sso.test/tenant",
+                                                                    network_check_hosts=("status.example.test:8080", "localhost", "testserver")))
+    assert federation._witnesses(conn, "http://testserver") == [("brain.other.test", 8443), ("login.sso.test", 443), ("status.example.test", 8080)]
     # One attempt that reached them and failed makes it theirs, whatever the other attempts did.
     assert not federation.our_own_trouble(httpx.ReadTimeout("slow")) and isinstance(federation._no_route(), bool)

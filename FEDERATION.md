@@ -61,7 +61,12 @@ not be asked" message. After three failed questions in a row a partner is not co
 cool-down period (a circuit breaker), so an outage at one partner costs each user milliseconds,
 not ten seconds per question.
 Failures caused by this server's own network being down (no route out, or name lookups
-failing) are not counted, so an outage on our side does not pause a healthy partner.
+failing) are not counted, so an outage on our side does not pause a healthy partner. When a
+connection to a partner simply gets no answer, Company Brain checks whether it can reach
+anybody else it already talks to (other partners, the sign-in provider, Totem, and any hosts
+in `CB_NETWORK_CHECK_HOSTS`): it opens and closes a connection to each, sending nothing. If
+none can be reached the trouble is ours; if one can, or there is nobody to compare with, it
+counts against the partner.
 
 ## How I know it works
 

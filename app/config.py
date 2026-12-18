@@ -50,6 +50,7 @@ class Settings:
     federation_name: str  # this company's name to partner companies; empty = federation off
     federation_timeout_s: float
     federation_breaker_cooldown_s: float
+    network_check_hosts: tuple[str, ...]  # host[:port] entries used only to tell "our network is down" from "a partner is down"
     federation_inbound_per_minute: int
     demo_password: str
     # Sign-in
@@ -170,6 +171,7 @@ class Settings:
             federation_name=os.environ.get("CB_FEDERATION_NAME", "").strip().lower(),
             federation_timeout_s=float(os.environ.get("CB_FEDERATION_TIMEOUT_S", "10")),
             federation_breaker_cooldown_s=float(os.environ.get("CB_FEDERATION_BREAKER_COOLDOWN_S", "30")),
+            network_check_hosts=tuple(h.strip() for h in os.environ.get("CB_NETWORK_CHECK_HOSTS", "").split(",") if h.strip()),
             federation_inbound_per_minute=int(os.environ.get("CB_FEDERATION_INBOUND_PER_MIN", "30")),
             demo_password=os.environ.get("CB_DEMO_PASSWORD", ""),
             public_url=os.environ.get("CB_PUBLIC_URL", "").rstrip("/"),

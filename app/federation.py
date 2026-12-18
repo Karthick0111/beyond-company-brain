@@ -51,6 +51,8 @@ MAX_RESPONSE_BYTES = 64_000
 CLOCK_SKEW_S = 300
 ATTEMPTS = 3
 ATTEMPT_TIMEOUT_S = 4.0
+WITNESS_TIMEOUT_S = 1.5
+OUR_NETWORK = "this server's own network connection appears to be down"
 BREAKER_FAILURES = 3      # consecutive failed questions before a partner is left alone
 
 transport: httpx.BaseTransport | None = None  # tests and the benchmark swap this to inject faults
@@ -235,30 +237,91 @@ def _no_route() -> bool:
     return True
 
 
-def our_own_trouble(exc: Exception) -> bool:
-    """Did this attempt fail because OUR network is down, rather than because the partner is?
+def _witnesses(conn: sqlite3.Connection, partner_url: str) -> list[tuple[str, int]]:
+    """Other places this deployment already talks to, as (host, port): the other partners, the sign-in provider,
+    Totem, and any hosts the administrator listed. Never the partner in question, never this machine."""
+    from urllib.parse import urlsplit
+
+    from . import totem
+
+    def place(url: str):
+        u = urlsplit(url if "://" in url else "https://" + url)
+        return (u.hostname or "").lower(), u.port or (80 if u.scheme == "http" else 443)
+
+    skip = place(partner_url)[0]
+    urls = [r["base_url"] for r in conn.execute("SELECT base_url FROM partners WHERE enabled = 1 AND base_url != ''")]
+    urls += [settings.oidc_issuer, settings.totem_base_url if totem.enabled() else "", *settings.network_check_hosts]
+    found = []
+    for url in urls:
+        host, port = place(url) if url else ("", 0)
+        if host and host != skip and host != "localhost" and not host.startswith("127.") and host != "::1" and (host, port) not in found:
+            found.append((host, port))
+    return found[:4]
+
+
+_cut_off_cache: dict = {"at": 0.0, "answer": None}
+
+
+def _cut_off(conn: sqlite3.Connection, partner_url: str) -> bool:
+    """A connection to the partner got no answer at all. Can we reach anybody else?
+
+    Opens (and immediately closes) a connection to each witness, at the same time, sending nothing. If none can be
+    reached, the trouble is on our side. With no witnesses there is nothing to go on, and it counts as the partner's."""
+    with _lock:
+        if time.monotonic() - _cut_off_cache["at"] < 10 and _cut_off_cache["answer"] is not None:
+            return _cut_off_cache["answer"]
+    places = _witnesses(conn, partner_url)
+    reached = threading.Event()
+
+    def knock(host: str, port: int) -> None:
+        try:
+            socket.create_connection((host, port), timeout=WITNESS_TIMEOUT_S).close()
+            reached.set()
+        except OSError:
+            pass
+
+    threads = [threading.Thread(target=knock, args=p, daemon=True) for p in places]
+    for t in threads:
+        t.start()
+    end = time.monotonic() + WITNESS_TIMEOUT_S + 0.2
+    while threads and not reached.is_set() and time.monotonic() < end and any(t.is_alive() for t in threads):
+        reached.wait(0.05)
+    answer = bool(places) and not reached.is_set()
+    with _lock:
+        _cut_off_cache.update(at=time.monotonic(), answer=answer)
+    return answer
+
+
+def whose_trouble(exc: Exception) -> str:
+    """Why did this attempt fail: "ours" (our network is down), "theirs", or "unclear"?
 
     Only failures where nothing at their address answered can be ours. A refused or reset connection
     means something there replied, and anything after connecting (a slow or broken response) is theirs.
-    When it is unclear, it counts as theirs: the circuit breaker exists to stop us waiting on a dead partner."""
+    "unclear" is a connection that simply got no answer while this machine still has a route out: an
+    outage further along our connection looks exactly like a dead partner, so the caller asks _cut_off()."""
     if not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
-        return False
+        return "theirs"
     seen, e = set(), exc
     while e is not None and id(e) not in seen:
         seen.add(id(e))
         if isinstance(e, socket.gaierror):  # the name could not be looked up: our resolver is unreachable, or their name is gone
-            return e.errno == socket.EAI_AGAIN or _no_route()
+            return "ours" if e.errno == socket.EAI_AGAIN else "unclear"
         if isinstance(e, OSError) and e.errno in (errno.ECONNREFUSED, errno.ECONNRESET):
-            return False
+            return "theirs"
         if isinstance(e, OSError) and e.errno in (errno.ENETDOWN, errno.ENETUNREACH, errno.EADDRNOTAVAIL):
-            return True
+            return "ours"
         e = e.__cause__ or e.__context__
-    return _no_route()
+    return "ours" if _no_route() else "unclear"
+
+
+def our_own_trouble(exc: Exception) -> bool:
+    return whose_trouble(exc) == "ours"
 
 
 def reset_breakers() -> None:
     with _lock:
         _breaker.clear()
+        _cut_off_cache.update(at=0.0, answer=None)
         _inbound.clear()
 
 
@@ -288,7 +351,7 @@ def ask(conn: sqlite3.Connection, p: Principal, partner_name: str, question: str
 
     rid, started = str(uuid.uuid4()), time.monotonic()
     deadline = started + settings.federation_timeout_s
-    error, attempts, theirs = "no attempt made", 0, False
+    error, attempts, theirs, unclear = "no attempt made", 0, False, False
     if partner["totem_address"] and not partner["base_url"]:
         # Reached through Totem's network instead of directly. Same checks before, same handling after.
         out = totem.exchange(conn, partner, question, rid, deadline, user_id=p.id, conversation_id=conversation_id)
@@ -319,10 +382,12 @@ def ask(conn: sqlite3.Connection, p: Principal, partner_name: str, question: str
                               headers={"Content-Type": "application/json", "X-CB-Partner": settings.federation_name, "X-CB-Signature": sign(conn, body)},
                               timeout=max(0.1, min(ATTEMPT_TIMEOUT_S, deadline - time.monotonic())))
             except httpx.HTTPError as exc:
-                if our_own_trouble(exc):
-                    error = "this server's own network connection appears to be down"
+                whose = whose_trouble(exc)
+                if whose == "ours":
+                    error = OUR_NETWORK
                 else:
-                    theirs, error = True, f"could not reach them ({type(exc).__name__})"
+                    theirs, unclear = theirs or whose == "theirs", unclear or whose == "unclear"
+                    error = f"could not reach them ({type(exc).__name__})"
                 continue
             theirs = True  # from here on something at their address answered
             if r.status_code in (409, 429) or r.status_code >= 500:
@@ -349,6 +414,12 @@ def ask(conn: sqlite3.Connection, p: Principal, partner_name: str, question: str
             return done({"ok": True, "answer": answer, "sources": sources, "found": bool(reply.get("found", True)),
                          "flagged": guardrails.looks_like_injection(answer), "attempts": attempts, "request_id": rid,
                          "seconds": round(time.monotonic() - started, 3)})
+    if unclear and not theirs:
+        # Nothing at their address ever answered. Before blaming them, see whether we can reach anybody else.
+        if _no_route() or _cut_off(conn, partner["base_url"]):
+            error = OUR_NETWORK
+        else:
+            theirs = True
     if theirs or not attempts:  # every attempt failing on our own network says nothing about the partner
         _breaker_record(partner["id"], False)
     return done({"ok": False, "error": f"{name} could not be asked: {error}.", "attempts": attempts, "request_id": rid,
