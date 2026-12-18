@@ -390,7 +390,17 @@ def _get_client():
     return _client
 
 
-def run_turn(
+def run_turn(conn: sqlite3.Connection, p: Principal, history: list[dict], message: str, taint: int = 0,
+             conversation_id: int | None = None) -> AgentResult:
+    """Answer one user message. If our own documents have nothing on a question about a company system,
+    ask companies with a similar setup (anonymously) and then offer a ticket for our own IT."""
+    from . import community
+
+    result = _run_turn(conn, p, history, message, taint, conversation_id)
+    return community.after(conn, p, message, result.taint, conversation_id, result)
+
+
+def _run_turn(
     conn: sqlite3.Connection,
     p: Principal,
     history: list[dict],
@@ -398,7 +408,7 @@ def run_turn(
     taint: int = 0,
     conversation_id: int | None = None,
 ) -> AgentResult:
-    """Answer one user message. `history` is prior plain-text turns of this user's conversation."""
+    """`history` is prior plain-text turns of this user's conversation."""
     ctx = ToolContext(conn, p, taint, conversation_id)
     partner_names = [r["name"] for r in federation.partners(conn)] if (federation.enabled() or totem.enabled()) and p.partner_id is None else []
     direct = _AT.match(message)

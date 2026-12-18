@@ -180,6 +180,15 @@
         <button id="netCheckRun" type="button">Test these hosts now</button> <span class="notice" id="netCheckResult" role="status"></span>
         <p class="notice" id="alertNote"></p>
         <button id="alertTest" type="button" class="hidden">Send me a test alert</button> <span class="notice" id="alertResult" role="status"></span></div>
+      <div class="card"><h3 style="margin-top:0">Help from similar companies <span class="notice" id="comNote"></span></h3>
+        <p class="notice">When our own documents have no answer to a question about a company system, it can be put to companies with a similar setup, through a relay, with names removed. This profile is how "similar" is judged. It is worked out from our own documents and is never sent anywhere; only the few facts relevant to one question travel with that question.</p>
+        <table><thead><tr><th>Kind of system</th><th>Product</th><th>Documents mentioning it</th><th>Used for matching</th><th></th></tr></thead><tbody id="comProfile"></tbody></table>
+        <div class="row" style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
+          <select id="comAdd" aria-label="Add a product our documents do not mention" style="width:auto"></select>
+          <button id="comAddBtn" type="button">Add to profile</button> <button id="comRebuild" type="button">Rebuild from documents</button></div>
+        <h4 style="margin:16px 0 4px">Recorded fixes</h4>
+        <p class="notice" id="comFixNote"></p>
+        <table><thead><tr><th>Fix</th><th>Other companies</th><th></th></tr></thead><tbody id="comFixes"></tbody></table></div>
       <div class="card"><h3 style="margin-top:0">Totem network <span class="notice" id="totemNote"></span></h3>
       <p class="notice" id="totemOutbox" role="status"></p>
         <p class="sub">Totem decides who may message this assistant. This list decides what each of them may learn or ask for: an address that is not listed here is told nothing.</p>
@@ -189,6 +198,7 @@
           <input id="tpAddress" placeholder="Their Totem address" aria-label="Their Totem address" required style="flex:1;min-width:200px">
           <select id="tpMax" aria-label="May receive up to" style="width:auto"><option value="0">Public only</option><option value="1" selected>Up to Internal</option><option value="2">Up to Confidential</option><option value="3">Up to Restricted</option></select>
           <input id="tpContact" type="email" placeholder="Who approves their requests (optional)" aria-label="Email of the person who approves their requests" style="flex:1;min-width:220px">
+          <select id="tpRole" aria-label="What this company is to us" style="width:auto"><option value="partner" selected>A partner company</option><option value="exchange">The anonymous relay (we are a member)</option><option value="member">A member (we are the relay)</option></select>
           <select id="tpOnward" aria-label="Questions they forward for other companies" style="width:auto"><option value="-1" selected>Forwarded questions: refuse</option><option value="0">Forwarded questions: Public only</option><option value="1">Forwarded questions: up to Internal</option></select>
           <input id="tpForward" placeholder="Pass their unanswered questions to (company names)" aria-label="Pass their unanswered questions to these listed companies, separated by commas" style="flex:1;min-width:260px">
           <input id="tpKey" placeholder="Their receipt key (optional)" aria-label="Their receipt key" style="flex:1;min-width:220px">
@@ -269,7 +279,10 @@ function actionCard(a) {
     ${pending ? `<input class="a-title" aria-label="Title" value="${esc(a.title)}" style="margin:8px 0"><textarea class="a-body" aria-label="Details" rows="5">${esc(a.body)}</textarea>`
               : `<div style="margin:8px 0;font-weight:600">${esc(a.title)}</div><pre class="detail" style="white-space:pre-wrap">${esc(a.body)}</pre>`}
     <div class="notice" style="margin:8px 0">${esc(state)} ${a.status === "done" && /^https:\/\//.test(a.result_url) ? `<a href="${esc(a.result_url)}" target="_blank" rel="noopener noreferrer">Open it</a>` : ""}</div>
-    ${pending ? `<button class="primary" data-approve="${a.id}">Approve and create</button> <button data-cancel="${a.id}">Cancel</button>` : ""}</div>`;
+    ${pending ? `<button class="primary" data-approve="${a.id}">Approve and create</button> <button data-cancel="${a.id}">Cancel</button>` : ""}
+    ${a.status !== "done" ? "" : a.resolution_doc_id ? `<div class="notice">The fix is recorded. The next person who asks will get it.</div>`
+      : `<label class="notice" for="fix-${a.id}">Once this is resolved, write down what fixed it, so the next person who asks gets the answer. Leave out names.</label>
+         <textarea id="fix-${a.id}" class="a-fix" rows="3" placeholder="What fixed it?"></textarea><button data-fix="${a.id}">Record the fix</button>`}</div>`;
 }
 
 function addMessage(m) {
@@ -383,7 +396,7 @@ async function loadTotem() {
   $("totemOutbox").textContent = !o || !t.enabled ? "" : (o.waiting ? `Delivery: ${o.waiting} message(s) waiting to be sent, the oldest for ${mins(o.oldest_seconds)}${o.last_error ? " (" + o.last_error + ")" : ""}; retried automatically for up to 24 hours.` : "Delivery: nothing waiting to be sent.")
     + (o.answers_awaited ? ` ${o.answers_awaited} answer(s) still awaited from partners.` : "") + (o.given_up_today ? ` ${o.given_up_today} message(s) given up on in the last day (see the audit log).` : "");
   const approver = (p) => !p.contact ? "Nobody: requests are refused" : t.requests_possible ? esc(p.contact) : `${esc(p.contact)} <span class="notice">(requests are off: set CB_TOTEM_REQUEST_ACTION)</span>`;
-  $("totemRows").innerHTML = t.peers.map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(p.address)}</td><td>${esc(p.max_classification_label)}</td>
+  $("totemRows").innerHTML = t.peers.map((p) => `<tr><td>${esc(p.name)}${p.role === "exchange" ? ' <span class="notice">(anonymous relay)</span>' : p.role === "member" ? ' <span class="notice">(member)</span>' : ""}</td><td>${esc(p.address)}</td><td>${esc(p.max_classification_label)}</td>
     <td>${p.shared_documents} <span class="notice">(share with team ${esc(p.share_with_team)})</span></td><td>${approver(p)}</td>
     <td>Questions they forward: ${esc(p.onward_label)}<br>Their unanswered questions go to: ${p.forward_to.length ? esc(p.forward_to.join(", ")) : "nobody"}</td>
     <td>${p.receipts.issued} sent (${p.receipts.acknowledged} acknowledged), ${p.receipts.received} received${p.has_receipt_key ? "" : ' <span class="notice">(no key for them: theirs cannot be checked)</span>'}<br>
@@ -398,7 +411,7 @@ $("totemForm").addEventListener("submit", async (e) => {
   try {
     await api("/api/admin/totem/peers", { method: "POST", body: { name: $("tpName").value.trim(), address: $("tpAddress").value.trim(),
       max_classification: Number($("tpMax").value), contact_email: $("tpContact").value.trim(), public_key: $("tpKey").value.trim(),
-      onward_max_classification: Number($("tpOnward").value), forward_to: $("tpForward").value.split(",").map((x) => x.trim()).filter(Boolean) } });
+      role: $("tpRole").value, onward_max_classification: Number($("tpOnward").value), forward_to: $("tpForward").value.split(",").map((x) => x.trim()).filter(Boolean) } });
     $("totemMsg").textContent = `Saved ${$("tpName").value.trim().toLowerCase()}. Share documents with team partner:${$("tpName").value.trim().toLowerCase()} to let them see anything.`;
     e.target.reset(); loadAdmin();
   } catch (err) { $("totemMsg").textContent = err.message; }
@@ -430,8 +443,30 @@ $("alertTest").addEventListener("click", async () => {
   catch (err) { $("alertResult").textContent = err.message; }
 });
 
+function showCommunity(c) {
+  const routes = Object.entries(c.routes).map(([k, v]) => `${k} to ${v}`).join(", ");
+  $("comNote").textContent = (c.members ? `This instance is a relay for ${c.members} member(s); it passes a question on only when at least ${c.min_members} other members could answer.`
+    : c.relay ? `Relay: ${c.relay}. ${c.auto ? "Unanswered questions about company systems are sent automatically." : "Automatic asking is off (CB_COMMUNITY_AUTO=0)."}`
+    : "No relay listed. Add one in the Totem card below and choose \"The anonymous relay\".") + (routes ? ` Tickets: ${routes}.` : " No ticket routes (CB_HELPDESK_ROUTES).");
+  $("comProfile").innerHTML = c.profile.map((f) => `<tr><td>${esc(f.label)}</td><td>${esc(f.product)}</td><td>${f.manual && !f.documents ? "added by hand" : f.documents}</td>
+    <td>${f.used ? "Yes" : f.enabled ? "No: too few mentions" : "No: switched off"}</td>
+    <td><button class="link" data-fact="${esc(f.category)}|${esc(f.product)}|${f.used ? 0 : 1}">${f.used ? "Switch off" : "Use it"}</button></td></tr>`).join("") || '<tr><td colspan="5">Nothing recognised in the documents yet.</td></tr>';
+  const have = new Set(c.profile.map((f) => f.category + "|" + f.product));
+  $("comAdd").innerHTML = Object.entries(c.catalogue).flatMap(([cat, ps]) => ps.filter((p) => !have.has(cat + "|" + p)).map((p) => `<option value="${esc(cat)}|${esc(p)}">${esc(c.labels[cat] || cat)}: ${esc(p)}</option>`)).join("");
+  $("comFixNote").textContent = c.relay ? "Fixes people recorded on resolved tickets. Everyone here can find them. Sharing one lets companies with a similar setup receive it, with our names removed."
+    : "Fixes people recorded on resolved tickets. Everyone here can find them. They can be shared with similar companies once a relay is listed.";
+  $("comFixes").innerHTML = c.fixes.map((f) => `<tr><td>${esc(f.title)}</td><td>${f.shared ? "Can receive it" : "Cannot see it"}</td>
+    <td>${c.relay ? `<button class="link" data-share="${f.doc_id}|${f.shared ? 0 : 1}">${f.shared ? "Stop sharing" : "Share"}</button>` : ""}</td></tr>`).join("") || '<tr><td colspan="3">No fixes recorded yet.</td></tr>';
+}
+$("comRebuild").addEventListener("click", async () => showCommunity(await api("/api/admin/community/profile/rebuild", { method: "POST" })));
+$("comAddBtn").addEventListener("click", async () => {
+  const [category, product] = ($("comAdd").value || "|").split("|"); if (!product) return;
+  try { showCommunity(await api("/api/admin/community/profile", { method: "POST", body: { category, product, enabled: true } })); } catch (err) { alert(err.message); }
+});
+
 async function loadAdmin() {
   loadTotem();
+  api("/api/admin/community").then(showCommunity).catch(() => {});
   const [users, audit, fb, conns, stats, fed] = await Promise.all([api("/api/admin/users"), api("/api/admin/audit?limit=100"), api("/api/admin/feedback"), api("/api/admin/connectors"), api("/api/admin/stats"), api("/api/admin/federation")]);
   const tile = (label, value) => `<div><div style="font-size:22px;font-weight:600">${esc(value)}</div><div class="notice">${esc(label)}</div></div>`;
   $("statTiles").innerHTML = [
@@ -537,7 +572,7 @@ $("docForm").addEventListener("submit", async (e) => {
   } catch (err) { $("docError").textContent = err.message; }
 });
 document.addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-view],[data-q],[data-doc],[data-conv],[data-rate],[data-del],[data-forget],[data-sync],[data-approve],[data-cancel],[data-totem-off],[data-totem-edit],[data-rc-check],[data-rc-compare],[data-rc-save]");
+  const t = e.target.closest("[data-view],[data-q],[data-doc],[data-conv],[data-rate],[data-del],[data-forget],[data-sync],[data-approve],[data-cancel],[data-fix],[data-fact],[data-share],[data-totem-off],[data-totem-edit],[data-rc-check],[data-rc-compare],[data-rc-save]");
   if (!t) return;
   if (t.dataset.rcCheck) { showReceiptCheck(t.dataset.rcCheck, null); return; }
   if (t.dataset.rcCompare) { $("receiptFile").dataset.partner = t.dataset.rcCompare; $("receiptFile").value = ""; $("receiptFile").click(); return; }
@@ -558,8 +593,24 @@ document.addEventListener("click", async (e) => {
   if (t.dataset.totemEdit) {
     const p = JSON.parse(t.dataset.totemEdit);
     $("tpName").value = p.name; $("tpAddress").value = p.address; $("tpMax").value = String(p.max_classification); $("tpContact").value = p.contact || "";
-    $("tpOnward").value = String(Math.min(1, p.onward_max_classification)); $("tpForward").value = p.forward_to.join(", ");
+    $("tpOnward").value = String(Math.min(1, p.onward_max_classification)); $("tpRole").value = p.role || "partner"; $("tpForward").value = p.forward_to.join(", ");
     $("totemMsg").textContent = "Check the details and press Save."; $("tpAddress").focus(); return;
+  }
+  if (t.dataset.fix) {
+    const card = t.closest(".action");
+    try { card.outerHTML = actionCard(await api(`/api/actions/${t.dataset.fix}/fix`, { method: "POST", body: { fix: card.querySelector(".a-fix").value } })); }
+    catch (err) { alert(err.message); }
+    return;
+  }
+  if (t.dataset.fact) {
+    const [category, product, on] = t.dataset.fact.split("|");
+    try { showCommunity(await api("/api/admin/community/profile", { method: "POST", body: { category, product, enabled: on === "1" } })); } catch (err) { alert(err.message); }
+    return;
+  }
+  if (t.dataset.share) {
+    const [doc, on] = t.dataset.share.split("|");
+    try { showCommunity(await api("/api/admin/community/share", { method: "POST", body: { doc_id: Number(doc), shared: on === "1" } })); } catch (err) { alert(err.message); }
+    return;
   }
   if (t.dataset.approve || t.dataset.cancel) {
     const card = t.closest(".action"), id = t.dataset.approve || t.dataset.cancel;

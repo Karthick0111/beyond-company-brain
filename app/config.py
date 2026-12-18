@@ -57,6 +57,12 @@ class Settings:
     smtp_password: str
     smtp_from: str
     alert_emails: tuple[str, ...]  # who gets operational alerts; empty = every active administrator
+    helpdesk_routes: dict  # what a question about a kind of system becomes: {"vpn": "jira:infra", "default": "jira:it"}
+    community_auto: bool  # ask similar companies (through the relay) when our own documents have no answer
+    community_threshold: float  # share of the asker's setup facts we must share to count as similar
+    exchange_min_members: int  # relay: other members needed before a question is passed on
+    exchange_wait_s: float  # relay: how long to wait for members
+    anonymize_terms: tuple[str, ...]  # extra names (products, offices, projects) to strip from anything sent to other companies
     network_check_hosts: tuple[str, ...]  # host[:port] entries used only to tell "our network is down" from "a partner is down"
     federation_inbound_per_minute: int
     demo_password: str
@@ -185,6 +191,13 @@ class Settings:
             smtp_password=os.environ.get("CB_SMTP_PASSWORD", ""),
             smtp_from=os.environ.get("CB_SMTP_FROM", "").strip(),
             alert_emails=tuple(e.strip().lower() for e in os.environ.get("CB_ALERT_EMAILS", "").split(",") if e.strip()),
+            helpdesk_routes={k.strip().lower(): v.strip().lower() for k, _, v in
+                             (pair.partition("=") for pair in os.environ.get("CB_HELPDESK_ROUTES", "").split(",")) if k.strip() and v.strip()},
+            community_auto=os.environ.get("CB_COMMUNITY_AUTO", "1") != "0",
+            community_threshold=float(os.environ.get("CB_COMMUNITY_THRESHOLD", "0.5")),
+            exchange_min_members=int(os.environ.get("CB_EXCHANGE_MIN_MEMBERS", "2")),
+            exchange_wait_s=float(os.environ.get("CB_EXCHANGE_WAIT_S", "8")),
+            anonymize_terms=tuple(t.strip() for t in os.environ.get("CB_ANONYMIZE_TERMS", "").split(",") if t.strip()),
             network_check_hosts=tuple(h.strip() for h in os.environ.get("CB_NETWORK_CHECK_HOSTS", "").split(",") if h.strip()),
             federation_inbound_per_minute=int(os.environ.get("CB_FEDERATION_INBOUND_PER_MIN", "30")),
             demo_password=os.environ.get("CB_DEMO_PASSWORD", ""),

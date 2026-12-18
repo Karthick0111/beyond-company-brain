@@ -609,6 +609,77 @@ checking whether other hosts the deployment already uses can be reached (add you
 
     uv run python -m twoco.outage_demo
 
+## Help from similar companies (anonymous)
+
+Someone's Mac will not connect to the VPN. Company Brain looks in our own documents first. If
+nothing there answers it, another company running the same device management and VPN client has
+probably solved it already. But a list of the security and infrastructure products a company runs
+is exactly what an attacker wants, so nobody publishes one here, and nobody is named.
+
+What happens to a question about a company system that our own documents do not answer:
+
+1. **Our own documents first.** A recorded fix from an earlier ticket counts (see step 4).
+2. **Companies with a similar setup, through a relay.** The question goes to a neutral relay
+   agent with only the setup facts that matter for that question ("macOS, Jamf, GlobalProtect").
+   The relay passes it to its other members as its own question. Each member compares those facts
+   with its own profile, on its own machine. Not similar: it says so and searches nothing.
+   Similar: it answers only from documents its administrator shared with the relay.
+3. **Our own IT.** If nobody had it, a ticket is drafted for the team that handles that kind of
+   system (`CB_HELPDESK_ROUTES`, e.g. `vpn=jira:infra,os=jira:euc,default=jira:it`; the first
+   match in the order written wins). As with every action, nothing is created until the person
+   approves it.
+4. **The fix is kept.** Once the ticket is resolved, its owner records what fixed it on the ticket
+   card. That becomes an Internal document everyone in the company can find, so the next person
+   gets the answer in step 1. An administrator can separately share a recorded fix with similar
+   companies (Admin, "Help from similar companies").
+
+What keeps it anonymous:
+
+- **The setup profile never leaves the company.** It is worked out from our own indexed
+  documents (a product counts once two documents mention it), shown in Admin, and every fact can
+  be switched off or added by hand. Only products from a fixed catalogue can travel with a
+  question; free text cannot ride along as a "setup fact".
+- **Companies are connected only to the relay**, never to each other. The asker and the answerer
+  do not learn each other's name, network address or signing key. Receipts are signed per hop
+  (asker and relay, relay and member), so each side can still prove what it sent and received.
+- **Names are removed at both ends**: company name, people, email addresses, domains, links,
+  internal host names and IP addresses, plus anything listed in `CB_ANONYMIZE_TERMS`. Recorded
+  fixes are saved without the ticket number or the original report.
+- **The relay refuses to pass a question on** unless at least `CB_EXCHANGE_MIN_MEMBERS` (default
+  2) other members could have answered, and it only relays an answer whose receipt verifies.
+- **Nothing can be asked for anonymously**: `request:` messages are refused on this route.
+- The usual limits still apply: a conversation that touched Confidential material is not sent
+  out, secrets are redacted, and the answer is shown as another company's statement with a
+  warning if it contains text aimed at an AI.
+
+Set-up: on each company, add the relay in the Totem card with "The anonymous relay"; on the relay,
+add each company with "A member". Share documents with the relay the same way as with a partner
+(team `partner:<relay name>`). `CB_COMMUNITY_AUTO=0` stops questions being sent automatically.
+
+What this does not hide, and other limits:
+
+- **The relay operator knows who asked and who answered** (it is in the relay's audit log), and
+  the network operator can see who talks to the relay. The relay must be someone all members
+  trust. It does not see any member's full profile, only the per-question facts.
+- **Text can still give a company away** by what it describes. The scrubber knows our name, our
+  people, our domains and the shapes of addresses and links; it cannot know every project,
+  office or customer name. Add those to `CB_ANONYMIZE_TERMS`, and share fixes deliberately.
+- **With few members the possible answerers are few.** The minimum is a floor, not a guarantee.
+- **A member can probe.** By asking questions that name different products, a member can learn
+  that *some* member runs a product and shared a fix about it, though not which member. The
+  relay's per-member rate limit slows this; it does not stop it. Share fixes with that in mind.
+- A member can lie about being similar. An answer is a suggestion to check, never an instruction.
+- The profile recognises about 45 named products by pattern matching. Something it does not
+  know is invisible to it. With the language model off, "do our documents answer this?" is a
+  search-strength check, plus, for a report that something is broken, whether a passage reads
+  like a fix. Neither has been tried with Claude writing the answers.
+- There is no ServiceNow or email connector yet: ticket history reaches Company Brain through
+  recorded fixes and the Jira, GitHub and Linear connectors.
+
+Try it (four local instances and a stand-in network and ticket system):
+
+    uv run python -m twoco.helpdesk_demo
+
 ## Email alerts to administrators
 
 Optional; off until `CB_SMTP_HOST` and `CB_SMTP_FROM` are set (see `.env.example`). Today

@@ -139,9 +139,11 @@ def parse(m: dict) -> dict:
 
 def add_peer(conn: sqlite3.Connection, name: str, address: str, max_classification: int = 1, outbound_max_taint: int = 1,
              contact_email: str = "", public_key: str = "", onward_max_classification: int = -1,
-             forward_to: list[str] | None = None) -> int:
+             forward_to: list[str] | None = None, role: str = "partner") -> int:
     """Say which partner company a Totem address is, and what that partner may receive."""
     name, address = name.strip().lower(), address.strip()
+    if role not in ("partner", "exchange", "member"):
+        raise ValueError("role must be partner, exchange or member")
     contact = None
     if contact_email:
         row = conn.execute("SELECT id FROM users WHERE email = ? AND active = 1", (contact_email.strip().lower(),)).fetchone()
@@ -162,12 +164,12 @@ def add_peer(conn: sqlite3.Connection, name: str, address: str, max_classificati
     team_id = conn.execute("SELECT id FROM teams WHERE name = ?", (f"partner:{name}",)).fetchone()["id"]
     conn.execute(
         "INSERT INTO partners (name, base_url, public_key, team_id, max_classification, outbound_max_taint, totem_address, contact_user_id, "
-        "onward_max_classification) VALUES (?, '', ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (name) DO UPDATE SET totem_address = excluded.totem_address, "
+        "onward_max_classification, role) VALUES (?, '', ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (name) DO UPDATE SET totem_address = excluded.totem_address, role = excluded.role, "
         "contact_user_id = excluded.contact_user_id, max_classification = excluded.max_classification, "
         "outbound_max_taint = excluded.outbound_max_taint, enabled = 1, onward_max_classification = excluded.onward_max_classification, "
         "public_key = CASE WHEN excluded.public_key != '' THEN excluded.public_key ELSE partners.public_key END",
         (name, public_key, team_id, max(0, min(3, max_classification)), max(0, min(3, outbound_max_taint)), address, contact,
-         max(-1, min(3, onward_max_classification))))
+         max(-1, min(3, onward_max_classification)), role))
     pid = conn.execute("SELECT id FROM partners WHERE name = ?", (name,)).fetchone()["id"]
     if forward_to is not None:
         targets = []
@@ -198,7 +200,7 @@ def status(conn: sqlite3.Connection) -> dict:
     kind = settings.totem_request_action.partition(":")[0]
     out["requests_possible"] = bool(kind) and kind in actions.enabled()
     out["peers"] = [{"name": r["name"], "address": r["totem_address"], "enabled": bool(r["enabled"]), "share_with_team": f"partner:{r['name']}",
-                     "onward_max_classification": r["onward_max_classification"],
+                     "onward_max_classification": r["onward_max_classification"], "role": r["role"],
                      "onward_label": "Refused" if r["onward_max_classification"] < 0 else "Up to " + label(r["onward_max_classification"]),
                      "forward_to": [x["name"] for x in conn.execute("SELECT p.name FROM partner_forwards f JOIN partners p ON p.id = f.to_partner_id "
                                                                     "WHERE f.from_partner_id = ? ORDER BY p.name", (r["id"],))],
@@ -427,6 +429,16 @@ def _answer(conn: sqlite3.Connection, msg: dict) -> str | None:
         return "Too many messages. Try again in a minute."
     if not msg["text"].strip() or len(msg["text"]) > MAX_TEXT:
         return "That message is empty or too long to handle."
+    from . import community
+
+    if msg["text"].lstrip().startswith(community.MARK):
+        # An anonymous question for companies with a similar setup. Who we are to the sender decides what happens.
+        if partner["role"] == "member":
+            return community.relay(conn, partner, msg)
+        if partner["role"] == "exchange":
+            return community.answer(conn, partner, msg)
+        audit.log(conn, None, "partner_request_rejected", partner=partner["name"], reason="community question from a plain partner", via="totem")
+        return "Anonymous community questions are not accepted from you."
     try:
         meta, text = _unwrap(msg["text"].strip())
     except (ValueError, TypeError):
@@ -619,6 +631,31 @@ def action_decided(conn: sqlite3.Connection, action: dict) -> None:
 
 # ---------------------------------------------------------------- sending
 
+def start_question(conn: sqlite3.Connection, partner: sqlite3.Row, question: str, request_id: str, user_id: int | None = None,
+                   conversation_id: int | None = None) -> str:
+    """Store a question and try to send it, without waiting for the reply. Returns its outbox key."""
+    key = f"cb-q-{request_id}"
+    if conn.execute("SELECT 1 FROM totem_outbound WHERE id = ?", (request_id,)).fetchone():
+        # Asked before (a question being re-answered after a crash): pick it up where it was.
+        conn.execute("UPDATE totem_outbound SET late = 0, delivered = 0 WHERE id = ?", (request_id,))
+        conn.execute("UPDATE totem_outbox SET state = 'queued', next_attempt_at = 0 WHERE id = ? AND state = 'cancelled'", (key,))
+    else:
+        conn.execute("INSERT INTO totem_outbound (id, partner_id, conversation_id, question_sha256, question, user_id, cb_conversation_id, expires_at) "
+                     "VALUES (?, ?, '', ?, ?, ?, ?, ?)", (request_id, partner["id"], receipts.digest(question), question, user_id, conversation_id,
+                                                         time.time() + KEEP_TRYING_HOURS * 3600))
+    conn.commit()
+    _enqueue(conn, key, "question", "/messages", {"to": partner["totem_address"], "content": {"type": "text", "text": question}}, ref=request_id)
+    return key
+
+
+def finish_questions(conn: sqlite3.Connection, request_ids: list[str]) -> None:
+    """Stop waiting on these questions: nothing is delivered late for them, and any not yet sent are dropped."""
+    for rid in request_ids:
+        conn.execute("UPDATE totem_outbound SET delivered = 1 WHERE id = ?", (rid,))
+        conn.execute("UPDATE totem_outbox SET state = 'cancelled' WHERE id = ? AND state = 'queued'", (f"cb-q-{rid}",))
+    conn.commit()
+
+
 def exchange(conn: sqlite3.Connection, partner: sqlite3.Row, question: str, request_id: str, deadline: float, nested: bool = False,
              user_id: int | None = None, conversation_id: int | None = None) -> dict:
     """Send one (already checked and redacted) question to a partner over Totem and wait for the reply.
@@ -628,17 +665,7 @@ def exchange(conn: sqlite3.Connection, partner: sqlite3.Row, question: str, requ
     answer is added to that conversation when it arrives."""
     if not enabled():
         return {"ok": False, "error": "Totem is not set up here", "attempts": 0}
-    key = f"cb-q-{request_id}"
-    if conn.execute("SELECT 1 FROM totem_outbound WHERE id = ?", (request_id,)).fetchone():
-        # Asked before (a forwarded question being re-answered after a crash): pick it up where it was.
-        conn.execute("UPDATE totem_outbound SET late = 0, delivered = 0 WHERE id = ?", (request_id,))
-        conn.execute("UPDATE totem_outbox SET state = 'queued', next_attempt_at = 0 WHERE id = ? AND state = 'cancelled'", (key,))
-    else:
-        conn.execute("INSERT INTO totem_outbound (id, partner_id, conversation_id, question_sha256, question, user_id, cb_conversation_id, expires_at) "
-                     "VALUES (?, ?, '', ?, ?, ?, ?, ?)", (request_id, partner["id"], receipts.digest(question), question, user_id, conversation_id,
-                                                         time.time() + KEEP_TRYING_HOURS * 3600))
-    conn.commit()
-    _enqueue(conn, key, "question", "/messages", {"to": partner["totem_address"], "content": {"type": "text", "text": question}}, ref=request_id)
+    key = start_question(conn, partner, question, request_id, user_id, conversation_id)
 
     def state() -> sqlite3.Row:
         return conn.execute("SELECT o.reply, o.receipt, o.receipt_id, o.found, o.state, o.last_error, COALESCE(b.attempts, 0) AS attempts "

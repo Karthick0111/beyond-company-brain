@@ -128,7 +128,8 @@ CREATE TABLE IF NOT EXISTS partners (
     created_at         TEXT NOT NULL DEFAULT (datetime('now')),
     totem_address      TEXT NOT NULL DEFAULT '',
     contact_user_id    INTEGER,
-    onward_max_classification INTEGER NOT NULL DEFAULT -1  -- questions they FORWARD for someone else: -1 refuse, else highest classification
+    onward_max_classification INTEGER NOT NULL DEFAULT -1,  -- questions they FORWARD for someone else: -1 refuse, else highest classification
+    role               TEXT NOT NULL DEFAULT 'partner'
 );
 -- Whose unanswered questions may be passed on to whom. Nothing is forwarded unless a row says so.
 CREATE TABLE IF NOT EXISTS partner_forwards (
@@ -154,6 +155,15 @@ CREATE TABLE IF NOT EXISTS bot_chats (
     conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
     reference       TEXT NOT NULL DEFAULT '',     -- Teams: what is needed to write to this chat later (verified service URL, bot account)
     PRIMARY KEY (platform, chat_id)
+);
+-- What this company runs (device management, VPN, ...), worked out from its own documents. Never sent anywhere.
+CREATE TABLE IF NOT EXISTS setup_profile (
+    category  TEXT NOT NULL,
+    product   TEXT NOT NULL,
+    documents INTEGER NOT NULL DEFAULT 0,   -- how many documents mention it
+    enabled   INTEGER NOT NULL DEFAULT 1,   -- an administrator can switch a fact off
+    manual    INTEGER NOT NULL DEFAULT 0,   -- added by an administrator
+    PRIMARY KEY (category, product)
 );
 -- Alert emails to administrators, stored first and retried until the mail server accepts them.
 CREATE TABLE IF NOT EXISTS mail_outbox (
@@ -308,6 +318,8 @@ _ADDED_COLUMNS = [
     ("totem_outbound", "receipt_id", "TEXT NOT NULL DEFAULT ''"),
     ("totem_outbound", "found", "INTEGER"),
     ("bot_chats", "reference", "TEXT NOT NULL DEFAULT ''"),
+    ("partners", "role", "TEXT NOT NULL DEFAULT 'partner'"),   # partner | exchange (the relay, as a member sees it) | member (as the relay sees it)
+    ("actions", "resolution_doc_id", "INTEGER"),
     ("totem_outbound", "state", "TEXT NOT NULL DEFAULT 'sent'"),
     ("totem_outbound", "question", "TEXT NOT NULL DEFAULT ''"),
     ("totem_outbound", "user_id", "INTEGER"),

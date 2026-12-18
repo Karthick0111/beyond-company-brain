@@ -133,7 +133,7 @@ def propose(conn: sqlite3.Connection, p: Principal, kind: str, target: str, titl
 
 
 def _public(row: sqlite3.Row) -> dict:
-    out = {k: row[k] for k in ("id", "kind", "target", "title", "body", "status", "warning", "result_url", "result_ref", "error", "created_at", "conversation_id", "message_id")}
+    out = {k: row[k] for k in ("id", "kind", "target", "title", "body", "status", "warning", "result_url", "result_ref", "error", "created_at", "conversation_id", "message_id", "resolution_doc_id")}
     out["kind_label"] = KINDS[row["kind"]]["label"] if row["kind"] in KINDS else row["kind"]
     return out
 
@@ -173,6 +173,30 @@ def cancel(conn: sqlite3.Connection, p: Principal, action_id: int) -> dict:
         conn.commit()
         audit.log(conn, p.id, "action_cancelled", action_id=action_id)
         _decided(conn, get(conn, p, action_id))
+    return get(conn, p, action_id)
+
+
+def record_fix(conn: sqlite3.Connection, p: Principal, action_id: int, fix: str) -> dict:
+    """The ticket was resolved by a person. Write down what fixed it, so the next person who asks gets the answer.
+
+    Saved as an Internal document everyone in the company can find. Sharing it with other companies is a
+    separate decision an administrator makes."""
+    from . import knowledge
+
+    action = get(conn, p, action_id)
+    fix, _ = guardrails.redact(fix.strip()[:MAX_BODY])
+    if action["status"] != "done":
+        raise ActionError("A fix can be recorded once the ticket has been created.")
+    if len(fix) < 10:
+        raise ActionError("Describe what fixed it in a sentence or two.")
+    if action["resolution_doc_id"]:
+        knowledge.delete_document(conn, action["resolution_doc_id"])
+    doc = knowledge.add_document(conn, title=f"Resolved: {action['title']}"[:200], classification=1, owner_id=p.id, acl=[("everyone", "")],
+                                 source="resolution", url=action["result_url"] if str(action["result_url"]).startswith("https://") else "",
+                                 body=f"Problem: {action['title']}\n\nWhat fixed it: {fix}")  # no ticket number, no original report: this may be shared
+    conn.execute("UPDATE actions SET resolution_doc_id = ? WHERE id = ?", (doc, action_id))
+    conn.commit()
+    audit.log(conn, p.id, "fix_recorded", action_id=action_id, document=doc, ticket=action["result_ref"])
     return get(conn, p, action_id)
 
 

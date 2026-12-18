@@ -389,7 +389,8 @@ def reset_breakers() -> None:
         _inbound.clear()
 
 
-def ask(conn: sqlite3.Connection, p: Principal, partner_name: str, question: str, taint: int = 0, conversation_id: int | None = None) -> dict:
+def ask(conn: sqlite3.Connection, p: Principal, partner_name: str, question: str, taint: int = 0, conversation_id: int | None = None,
+        prefix: str = "") -> dict:
     """Send one question to a partner company on behalf of user `p`. Never raises: failures come
     back as {"ok": False, "error": ...} so the assistant can tell the user what happened."""
     name = partner_name.strip().lower().lstrip("@")
@@ -418,7 +419,7 @@ def ask(conn: sqlite3.Connection, p: Principal, partner_name: str, question: str
     error, attempts, theirs, unclear = "no attempt made", 0, False, False
     if partner["totem_address"] and not partner["base_url"]:
         # Reached through Totem's network instead of directly. Same checks before, same handling after.
-        out = totem.exchange(conn, partner, question, rid, deadline, user_id=p.id, conversation_id=conversation_id)
+        out = totem.exchange(conn, partner, prefix + question, rid, deadline, user_id=p.id, conversation_id=conversation_id)
         if not out.get("ours"):  # a failure to reach the network at all is our trouble, not a sign the partner is unresponsive
             _breaker_record(partner["id"], out["ok"])
         if out.get("pending"):
@@ -430,7 +431,7 @@ def ask(conn: sqlite3.Connection, p: Principal, partner_name: str, question: str
             return done({"ok": False, "error": f"{name} could not be asked: {out['error']}.", "attempts": out["attempts"], "request_id": rid,
                          "seconds": round(time.monotonic() - started, 3)})
         answer, _ = guardrails.redact(out["answer"][:MAX_ANSWER_CHARS])
-        return done({"ok": True, "answer": answer, "sources": [], "found": True, "flagged": guardrails.looks_like_injection(answer),
+        return done({"ok": True, "answer": answer, "sources": [], "found": out.get("found") is not False, "flagged": guardrails.looks_like_injection(answer),
                      "attempts": out["attempts"], "request_id": rid, "via": "totem", "receipt": out.get("receipt", "none"), "seconds": round(time.monotonic() - started, 3)})
     with httpx.Client(transport=transport, timeout=ATTEMPT_TIMEOUT_S) as http:
         while attempts < ATTEMPTS and time.monotonic() < deadline:

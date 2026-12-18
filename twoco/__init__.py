@@ -54,7 +54,7 @@ class Company:
         self.dir = tempfile.mkdtemp(prefix=f"cb-{name}-")
         env = {**os.environ, "CB_DB_PATH": os.path.join(self.dir, "brain.db"), "CB_SECRET_KEY": secrets.token_urlsafe(48),
                "CB_SEED_DEMO": "1", "CB_DEMO_COMPANY": dataset, "CB_DEMO_PASSWORD": password, "CB_FEDERATION_NAME": name,
-               "CB_COMPANY_NAME": {"acme": "Acme Robotics", "borealis": "Borealis Parts", "cirrus": "Cirrus Metals"}[name], "CB_SYNC_INTERVAL_MINUTES": "0",
+               "CB_COMPANY_NAME": {"acme": "Acme Robotics", "borealis": "Borealis Parts", "cirrus": "Cirrus Metals"}.get(name, name.title()), "CB_SYNC_INTERVAL_MINUTES": "0",
                "CB_RATE_LIMIT_PER_MIN": "100000", "CB_OIDC_ISSUER": "", "CB_PUBLIC_URL": self.url, **extra_env}
         self.log = open(os.path.join(self.dir, "server.log"), "w")
         self._env = env

@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import actions, agent, audit, bots, mailer, receipts, totem, chat as chat_mod, db, federation, guardrails, knowledge, memory, security, seed, sso, sync
+from . import actions, agent, audit, bots, community, mailer, receipts, totem, chat as chat_mod, db, federation, guardrails, knowledge, memory, security, seed, sso, sync
 from .access import CLASSIFICATIONS, Principal, label, load_principal
 from .config import settings
 
@@ -555,6 +555,62 @@ def cancel_action(action_id: int, p: Principal = Depends(current_user), conn: sq
         raise HTTPException(exc.status, exc.message)
 
 
+class FixIn(BaseModel):
+    fix: str = Field(min_length=1, max_length=8000)
+
+
+@app.post("/api/actions/{action_id}/fix")
+def record_fix(action_id: int, body: FixIn, p: Principal = Depends(current_user), conn: sqlite3.Connection = Depends(get_conn)):
+    """What fixed it, written down by the person who raised the ticket, so the next person finds it."""
+    try:
+        return actions.record_fix(conn, p, action_id, body.fix)
+    except actions.ActionError as exc:
+        raise HTTPException(exc.status, exc.message)
+
+
+@app.get("/api/admin/community")
+def admin_community(_: Principal = Depends(admin_user), conn: sqlite3.Connection = Depends(get_conn)):
+    return community.status(conn)
+
+
+class ProfileFactIn(BaseModel):
+    category: str = Field(max_length=40)
+    product: str = Field(max_length=60)
+    enabled: bool = True
+
+
+@app.post("/api/admin/community/profile")
+def admin_profile_fact(body: ProfileFactIn, p: Principal = Depends(admin_user), conn: sqlite3.Connection = Depends(get_conn)):
+    """Switch one fact of the setup profile on or off, or add one the documents do not mention."""
+    try:
+        community.set_fact(conn, body.category, body.product, body.enabled, manual=body.enabled)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    audit.log(conn, p.id, "setup_profile_changed", category=body.category, product=body.product, enabled=body.enabled)
+    return community.status(conn)
+
+
+@app.post("/api/admin/community/profile/rebuild")
+def admin_profile_rebuild(p: Principal = Depends(admin_user), conn: sqlite3.Connection = Depends(get_conn)):
+    community.derive(conn)
+    return community.status(conn)
+
+
+class ShareFixIn(BaseModel):
+    doc_id: int
+    shared: bool
+
+
+@app.post("/api/admin/community/share")
+def admin_share_fix(body: ShareFixIn, p: Principal = Depends(admin_user), conn: sqlite3.Connection = Depends(get_conn)):
+    try:
+        community.share_fix(conn, body.doc_id, body.shared)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    audit.log(conn, p.id, "fix_shared" if body.shared else "fix_unshared", document=body.doc_id)
+    return community.status(conn)
+
+
 @app.post("/api/slack/events")
 async def slack_events(request: Request):
     raw = await request.body()
@@ -682,6 +738,7 @@ class TotemPeerIn(BaseModel):
     public_key: str = Field(default="", max_length=60)
     onward_max_classification: int = Field(default=-1, ge=-1, le=3)   # questions they forward for others: -1 = refuse
     forward_to: list[str] | None = None                               # partners their unanswered questions may be passed to
+    role: str = Field(default="partner", pattern=r"^(partner|exchange|member)$")   # exchange: the anonymous relay; member: a member of ours, if we are the relay
 
 
 @app.get("/api/admin/totem")
@@ -694,11 +751,11 @@ def admin_totem_peer(body: TotemPeerIn, p: Principal = Depends(admin_user), conn
     """Say which partner company a Totem address is. Until then that address is told only "not set up"."""
     try:
         totem.add_peer(conn, body.name, body.address, body.max_classification, body.outbound_max_taint, body.contact_email, body.public_key,
-                       body.onward_max_classification, body.forward_to)
+                       body.onward_max_classification, body.forward_to, body.role)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     audit.log(conn, p.id, "partner_added", partner=body.name.lower(), totem_address=body.address, max_classification=body.max_classification,
-              contact=body.contact_email, onward_max_classification=body.onward_max_classification, forward_to=body.forward_to)
+              contact=body.contact_email, onward_max_classification=body.onward_max_classification, forward_to=body.forward_to, role=body.role)
     return {"ok": True}
 
 
