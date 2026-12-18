@@ -202,6 +202,14 @@ CREATE TABLE IF NOT EXISTS community_relayed (
     created_at  REAL NOT NULL
 );
 -- Relay: the same problem asked about by different members.
+-- Relay: what is left of old reports once the rows naming who asked are deleted. Counts only.
+CREATE TABLE IF NOT EXISTS community_fix_record (
+    answerer_id INTEGER NOT NULL,
+    fix_id      TEXT NOT NULL,
+    worked      INTEGER NOT NULL DEFAULT 0,
+    failed      INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (answerer_id, fix_id)
+);
 CREATE TABLE IF NOT EXISTS community_clusters (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     context        TEXT NOT NULL,
@@ -379,6 +387,7 @@ _ADDED_COLUMNS = [
     ("totem_outbound", "expires_at", "REAL"),
     ("totem_outbound", "last_error", "TEXT NOT NULL DEFAULT ''"),
     ("totem_inbound", "origin", "TEXT NOT NULL DEFAULT ''"),
+    ("memories", "last_used_at", "TEXT"),                                                    # saved or recalled by the assistant; NULL = never since saving
     ("partners", "onward_max_classification", "INTEGER NOT NULL DEFAULT -1"),               # who here approves what they ask to have done                     # last time permissions were re-checked at the source
 ]
 

@@ -252,7 +252,7 @@ class ToolContext:
             )
             return f"Saved memory {mem_id} ({args.get('scope') or 'user'} scope, {label(self.taint)})."
         if name == "recall_memory":
-            items = memory.recall(self.conn, self.p, str(args.get("query") or ""))
+            items = memory.recall(self.conn, self.p, str(args.get("query") or ""), used=True)
             if not items:
                 return "No saved memories visible to this user."
             for m in items:

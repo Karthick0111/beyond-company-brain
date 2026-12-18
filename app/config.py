@@ -34,6 +34,8 @@ class Settings:
     rate_limit_per_minute: int
     max_message_chars: int
     retention_days: int  # 0 = keep conversations forever
+    memory_keep_days: int  # memories nobody has used for this long are deleted; 0 = keep forever
+    exchange_keep_days: int  # relay: how long it keeps who asked, who answered and who reported what
     # Demo data
     seed_demo: bool
     demo_company: str  # which demo dataset CB_SEED_DEMO loads: "acme" | "borealis" | "cirrus"
@@ -195,6 +197,8 @@ class Settings:
             rate_limit_per_minute=int(os.environ.get("CB_RATE_LIMIT_PER_MIN", "20")),
             max_message_chars=int(os.environ.get("CB_MAX_MESSAGE_CHARS", "8000")),
             retention_days=int(os.environ.get("CB_RETENTION_DAYS", "0")),
+            memory_keep_days=max(0, int(os.environ.get("CB_MEMORY_KEEP_DAYS", "365"))),
+            exchange_keep_days=max(1, int(os.environ.get("CB_EXCHANGE_KEEP_DAYS", "30"))),
             seed_demo=_bool("CB_SEED_DEMO", False),
             demo_company=os.environ.get("CB_DEMO_COMPANY", "acme").strip().lower(),
             actions_jira_projects=_list("CB_ACTIONS_JIRA_PROJECTS"),

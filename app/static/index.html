@@ -383,7 +383,7 @@ async function loadKnowledge() {
 async function loadMemory() {
   const items = await api("/api/memories");
   $("memRows").innerHTML = items.map((m) => `<tr><td>${esc(m.content)}</td><td>${esc(m.scope)}${m.team ? ": " + esc(m.team) : ""} ${tag(m.classification, m.classification_label)}</td>
-    <td>${esc(m.author)}</td><td>${m.mine || state.user.is_admin ? `<button class="link" data-forget="${m.id}">Forget</button>` : ""}</td></tr>`).join("") || '<tr><td colspan="4">Nothing remembered yet.</td></tr>';
+    <td>${esc(m.author)}<div class="notice">${m.keep_days ? "Last used " + esc(String(m.last_used_at).slice(0, 10)) + ". Forgotten after " + m.keep_days + " days without use." : ""}</div></td><td>${m.mine || state.user.is_admin ? `<button class="link" data-forget="${m.id}">Forget</button>` : ""}</td></tr>`).join("") || '<tr><td colspan="4">Nothing remembered yet.</td></tr>';
 }
 async function showReceiptCheck(partner, theirs) {
   try {

@@ -641,7 +641,41 @@ def track(conn: sqlite3.Connection, answerer_id: int | None, fix_id: str) -> dic
         for r in conn.execute("SELECT asker_id, outcome FROM community_relayed WHERE answerer_id = ? AND fix_id = ? AND outcome != '' ORDER BY created_at, rowid",
                               (answerer_id, fix_id)):
             last[r["asker_id"]] = r["outcome"]
-    return {"worked": sum(v == "worked" for v in last.values()), "failed": sum(v == "failed" for v in last.values())}
+    old = conn.execute("SELECT worked, failed FROM community_fix_record WHERE answerer_id = ? AND fix_id = ?", (answerer_id, fix_id)).fetchone() \
+        if answerer_id is not None and fix_id else None  # reports whose details have since been deleted
+    return {"worked": sum(v == "worked" for v in last.values()) + (old["worked"] if old else 0),
+            "failed": sum(v == "failed" for v in last.values()) + (old["failed"] if old else 0)}
+
+
+def cleanup(conn: sqlite3.Connection, now: float | None = None) -> dict:
+    """Relay: forget what is no longer needed.
+
+    A problem's text and the fix given for it go once the alert window has passed. Who asked, who answered and who
+    reported what go after CB_EXCHANGE_KEEP_DAYS; before that, each report is added to a per-fix count that names nobody.
+    The caller commits nothing: this does."""
+    now = now or time.time()
+    window = now - settings.exchange_alert_hours * 3600
+    gone = [r["id"] for r in conn.execute("SELECT id FROM community_clusters WHERE last_at < ?", (window,))]
+    for cluster_id in gone:
+        conn.execute("UPDATE community_relayed SET cluster_id = NULL WHERE cluster_id = ?", (cluster_id,))
+        conn.execute("DELETE FROM community_clusters WHERE id = ?", (cluster_id,))
+    cutoff = now - settings.exchange_keep_days * 86400
+    old = conn.execute("SELECT rowid AS n, * FROM community_relayed WHERE created_at < ? ORDER BY created_at, rowid", (cutoff,)).fetchall()
+    for r in old:
+        if r["outcome"] and r["answerer_id"] is not None and r["fix_id"]:
+            # A member counts once per fix: only its latest report is kept in the count.
+            newer = conn.execute("SELECT 1 FROM community_relayed WHERE asker_id = ? AND answerer_id = ? AND fix_id = ? AND outcome != '' "
+                                 "AND (created_at > ? OR (created_at = ? AND rowid > ?))",
+                                 (r["asker_id"], r["answerer_id"], r["fix_id"], r["created_at"], r["created_at"], r["n"])).fetchone()
+            if newer is None:
+                column = "worked" if r["outcome"] == "worked" else "failed"
+                conn.execute(f"INSERT INTO community_fix_record (answerer_id, fix_id, {column}) VALUES (?, ?, 1) "
+                             f"ON CONFLICT (answerer_id, fix_id) DO UPDATE SET {column} = {column} + 1", (r["answerer_id"], r["fix_id"]))
+    conn.execute("DELETE FROM community_relayed WHERE created_at < ?", (cutoff,))
+    conn.commit()
+    if gone or old:
+        audit.log(conn, None, "community_records_expired", problems=len(gone), exchanges=len(old))
+    return {"problems": len(gone), "exchanges": len(old)}
 
 
 def patterns(conn: sqlite3.Connection) -> list[dict]:

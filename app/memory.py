@@ -53,18 +53,20 @@ def remember(
         raise MemoryError_("Scope must be 'user', 'team' or 'company'.")
 
     cur = conn.execute(
-        "INSERT INTO memories (scope, scope_ref, content, classification, created_by) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO memories (scope, scope_ref, content, classification, created_by, last_used_at) VALUES (?, ?, ?, ?, ?, datetime('now'))",
         (scope, ref, content, classification, p.id),
     )
     conn.commit()
     return cur.lastrowid
 
 
-def recall(conn: sqlite3.Connection, p: Principal, query: str = "", limit: int = 20) -> list[dict]:
+def recall(conn: sqlite3.Connection, p: Principal, query: str = "", limit: int = 20, used: bool = False) -> list[dict]:
+    """Memories this person may read. `used` marks the ones returned as used just now (the assistant recalling them counts;
+    someone looking at the list does not), which is what keeps a memory from expiring."""
     clause, params = can_read_memory_clause(p, "m")
     rows = conn.execute(
         f"""
-        SELECT m.id, m.scope, m.content, m.classification, m.created_at, m.created_by,
+        SELECT m.id, m.scope, m.content, m.classification, m.created_at, m.created_by, COALESCE(m.last_used_at, m.created_at) AS last_used_at,
                u.name AS author, t.name AS team
         FROM memories m
         JOIN users u ON u.id = m.created_by
@@ -80,8 +82,24 @@ def recall(conn: sqlite3.Connection, p: Principal, query: str = "", limit: int =
     if words:
         scored = [(sum(w in m["content"].lower() for w in words), m) for m in items]
         matched = [m for score, m in sorted(scored, key=lambda x: -x[0]) if score > 0]
+        used = used and bool(matched)  # a fallback list was not what was asked for, so it does not count as use
         items = matched or items  # nothing matched: fall back to most recent
-    return items[:limit]
+    else:
+        used = False
+    items = items[:limit]
+    if used and items:
+        conn.execute(f"UPDATE memories SET last_used_at = datetime('now') WHERE id IN ({','.join('?' * len(items))})", [m["id"] for m in items])
+        conn.commit()
+    return items
+
+
+def expire(conn: sqlite3.Connection, keep_days: int) -> int:
+    """Delete memories the assistant has not saved or recalled for `keep_days` days. 0 keeps everything."""
+    if keep_days <= 0:
+        return 0
+    n = conn.execute("DELETE FROM memories WHERE COALESCE(last_used_at, created_at) < datetime('now', ?)", (f"-{keep_days} days",)).rowcount
+    conn.commit()
+    return n
 
 
 def forget(conn: sqlite3.Connection, p: Principal, memory_id: int) -> bool:

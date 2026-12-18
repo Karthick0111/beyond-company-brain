@@ -874,10 +874,14 @@ Try it (six local instances: a relay and five companies):
 
 Limits of these two, plainly:
 
-- **The relay now remembers more.** To group problems it keeps each question's text, setup and
-  who asked for the alert window, plus who answered and who reported what. It was already the
-  party you have to trust; this raises the cost of it being breached or dishonest. Nothing
-  deletes these rows after the window yet.
+- **The relay now remembers more, for a limited time.** To group problems it keeps each
+  question's text and setup for the alert window (`CB_EXCHANGE_ALERT_HOURS`), then deletes
+  them. Who asked, who answered and who reported what are kept for `CB_EXCHANGE_KEEP_DAYS`
+  (default 30), then deleted; each report is first added to a per-fix count that names nobody,
+  so the track record survives. A reference older than that can no longer be reported on, and
+  a member that reports again on the same fix after its old report was folded in is counted
+  twice. The relay's audit log still records which member asked and which answered (not the
+  question text) and is not deleted. It was already the party you have to trust.
 - **A warning with a fix is pushed to every other member**, similar or not; the ones that do
   not match are trusted to discard it. Share fixes with that in mind.
 - **"The same problem" is a similarity score with a narrow margin.** On hand-made examples,
@@ -919,7 +923,7 @@ FEDERATION.md, "Bounded waiting").
 | Over-reliance on consequential topics | Prompted to point to the responsible human for pay, hiring, legal, medical and safety questions; visible "AI can be wrong" notice |
 | Accountability | Append-only audit log of logins, questions, tools run, documents used and denied access attempts; thumbs up/down feedback |
 | Abuse | Per-user rate limit, login throttling, message size cap, agent step cap |
-| Data minimisation | Optional conversation retention window (`CB_RETENTION_DAYS`); users can delete their own conversations and memories |
+| Data minimisation | Optional conversation retention window (`CB_RETENTION_DAYS`); memories the assistant has not saved or recalled for `CB_MEMORY_KEEP_DAYS` (default 365, 0 = never) are deleted, and the Memory screen shows when each was last used; a relay forgets who asked whom (see Help from similar companies); users can delete their own conversations and memories. Cleanup runs at start-up and hourly. |
 
 ## Layout
 

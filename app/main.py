@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import actions, agent, audit, bots, community, mailer, receipts, totem, chat as chat_mod, db, federation, guardrails, knowledge, memory, security, seed, sso, sync
+from . import actions, agent, audit, bots, community, housekeeping, mailer, receipts, totem, chat as chat_mod, db, federation, guardrails, knowledge, memory, security, seed, sso, sync
 from .access import CLASSIFICATIONS, Principal, label, load_principal
 from .config import settings
 
@@ -36,13 +36,9 @@ async def lifespan(_: FastAPI):
         log.warning("Seeded demo company data. Do not use CB_SEED_DEMO in production.")
     if settings.secret_key_is_ephemeral:
         log.warning("CB_SECRET_KEY is not set: using a temporary key; logins reset on restart.")
-    if settings.retention_days > 0:
-        conn.execute(
-            "DELETE FROM conversations WHERE created_at < datetime('now', ?)",
-            (f"-{settings.retention_days} days",),
-        )
-        conn.commit()
+    housekeeping.run(conn)
     conn.close()
+    housekeeping.start()
     if settings.oidc_issuer and not sso.enabled():
         log.warning("SSO is not active: CB_OIDC_ISSUER, CB_OIDC_CLIENT_ID and CB_PUBLIC_URL must all be set.")
     if settings.embeddings != "off":
@@ -51,6 +47,7 @@ async def lifespan(_: FastAPI):
     totem.start_worker()
     mailer.start_worker()
     yield
+    housekeeping.stop()
     mailer.stop_worker()
     totem.stop_worker()
     sync.stop_scheduler()
@@ -369,6 +366,7 @@ def memories(p: Principal = Depends(current_user), conn: sqlite3.Connection = De
     for m in items:
         m["classification_label"] = label(m["classification"])
         m["mine"] = m.pop("created_by") == p.id
+        m["keep_days"] = settings.memory_keep_days  # deleted this long after last_used_at; 0 = kept until someone deletes it
     return items
 
 
