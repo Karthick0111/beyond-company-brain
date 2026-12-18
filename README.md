@@ -597,8 +597,9 @@ Nothing sent to another company over Totem exists only in memory.
 Limits: Slack and Teams have no way to mark a message as "already sent", so if one accepts a
 late answer but the confirmation is lost, it can appear twice. In Teams the bot can write
 only to a chat the person has messaged it in since this version was installed. Answers retried after an outage can arrive out of order;
-the receipt numbers show the real order. A question that takes many seconds makes the
-partner look slow, and repeated slow answers open the circuit breaker for a while. Try it
+the receipt numbers show the real order. Repeated silence from a partner after the network took the question pauses new questions
+to that partner for a while (the circuit breaker). A question that could not reach the
+network at all is our own trouble and does not count against the partner. Try it
 (kills and restarts each company in turn):
 
     uv run python -m twoco.outage_demo

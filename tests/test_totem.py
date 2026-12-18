@@ -402,7 +402,6 @@ def test_a_late_answer_goes_to_the_slack_or_teams_chat_it_was_asked_in(net, conn
 
         # Account switched off while the answer was on its way: nothing is sent, and the reason is recorded.
         net.hub.down = True
-        federation.reset_breakers()                                # (several outages in a row would otherwise pause questions to borealis)
         asked = bots.answer(conn, "slack", "D-ERIN", "erin@acme.test", "@borealis Anything else?")
         assert "could not be sent" in asked
         net.hub.down = False
@@ -424,3 +423,28 @@ def test_a_late_answer_goes_to_the_slack_or_teams_chat_it_was_asked_in(net, conn
         net.hub.down = False
         conn.execute("DELETE FROM conversations WHERE user_id = ? AND id IN (SELECT cb_conversation_id FROM totem_outbound)", (erin_id,))
         conn.commit()
+
+
+def test_our_own_outage_does_not_count_against_the_partner(net, conn, who, monkeypatch):
+    monkeypatch.setattr(federation, "settings", dataclasses.replace(federation.settings, federation_timeout_s=0.3))
+    erin, paused = who("erin"), "has not been responding"
+    try:
+        net.hub.down = True
+        for _ in range(federation.BREAKER_FAILURES + 2):
+            r = federation.ask(conn, erin, "borealis", "What is the lead time?")
+            assert "could not reach" in r["error"] or "Totem answered 503" in r["error"]
+        net.hub.down = False
+        net.hub.auto_reply[net.hub.address("borealis")] = lambda text: "Six weeks."
+        assert federation.ask(conn, erin, "borealis", "What is the lead time?")["ok"]         # straight through once we are back
+        # Their silence after the network took the question still counts, and so does a refused connection.
+        net.hub.auto_reply.clear()
+        for _ in range(federation.BREAKER_FAILURES):
+            assert paused not in federation.ask(conn, erin, "borealis", "Hello?")["error"]
+        assert paused in federation.ask(conn, erin, "borealis", "Hello?")["error"]
+        federation.reset_breakers()
+        net.hub.disconnect("acme", "borealis")
+        for _ in range(federation.BREAKER_FAILURES):
+            assert "not accepted a connection" in federation.ask(conn, erin, "borealis", "Hello?")["error"]
+        assert paused in federation.ask(conn, erin, "borealis", "Hello?")["error"]
+    finally:
+        net.hub.down = False

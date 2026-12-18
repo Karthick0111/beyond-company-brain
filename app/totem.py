@@ -669,10 +669,13 @@ def exchange(conn: sqlite3.Connection, partner: sqlite3.Row, question: str, requ
     conn.commit()
     got = state()
     error = got["last_error"] or ("they did not reply in time" if got["state"] == "sent" else "the question has not been sent yet")
+    # "ours": the question never got as far as the network (it is unreachable or failing), which says nothing
+    # about the partner. A refused connection (403) or silence after delivery is about them.
+    ours = got["state"] == "queued" and "not accepted a connection" not in error
     if got["state"] != "failed" and conversation_id is not None:
-        return {"ok": False, "pending": True, "sent": got["state"] == "sent", "error": error, "attempts": got["attempts"]}
+        return {"ok": False, "pending": True, "sent": got["state"] == "sent", "ours": ours, "error": error, "attempts": got["attempts"]}
     # Nobody to deliver a late answer to: stop trying.
     conn.execute("UPDATE totem_outbound SET delivered = 1 WHERE id = ?", (request_id,))
     conn.execute("UPDATE totem_outbox SET state = 'cancelled' WHERE id = ? AND state = 'queued'", (key,))
     conn.commit()
-    return {"ok": False, "error": error, "attempts": got["attempts"]}
+    return {"ok": False, "ours": ours, "error": error, "attempts": got["attempts"]}

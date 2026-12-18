@@ -256,7 +256,8 @@ def ask(conn: sqlite3.Connection, p: Principal, partner_name: str, question: str
     if partner["totem_address"] and not partner["base_url"]:
         # Reached through Totem's network instead of directly. Same checks before, same handling after.
         out = totem.exchange(conn, partner, question, rid, deadline, user_id=p.id, conversation_id=conversation_id)
-        _breaker_record(partner["id"], out["ok"])
+        if not out.get("ours"):  # a failure to reach the network at all is our trouble, not a sign the partner is unresponsive
+            _breaker_record(partner["id"], out["ok"])
         if out.get("pending"):
             return done({"ok": False, "pending": True, "attempts": out["attempts"], "request_id": rid, "seconds": round(time.monotonic() - started, 3),
                          "error": (f"{name} has not answered yet. Your question was delivered and is saved here; " if out.get("sent") else
