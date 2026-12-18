@@ -939,3 +939,7 @@ tests/             access-control test suite:  uv run pytest
 - SQLite suits a single instance. Move to Postgres for multiple replicas or large corpora.
 - The audit log includes the text of questions. Tell employees, and restrict who is an admin.
 - Answers already given stay in a user's history if their access is later revoked.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
