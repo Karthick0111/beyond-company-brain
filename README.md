@@ -587,8 +587,16 @@ Nothing sent to another company over Totem exists only in memory.
   question is out, answering the original again re-uses the same forwarded question instead
   of sending a second one.
 
-Limits: a late answer is added to the web conversation; a question asked from Slack or Teams
-gets no late message there yet. Answers retried after an outage can arrive out of order;
+- **Slack and Teams too.** A question asked from a bot chat gets its late answer (or the
+  "given up" notice) in that same private chat. The message is stored before it is sent and
+  retried after 5 seconds, 30, 2 minutes, then every 10 minutes for a day. It is sent only
+  while the chat is still on that conversation and the person's account is active: after
+  `new`, or once an account is switched off, it stays in the web conversation only and the
+  audit log says why (`bot_late_answer_abandoned`).
+
+Limits: Slack and Teams have no way to mark a message as "already sent", so if one accepts a
+late answer but the confirmation is lost, it can appear twice. In Teams the bot can write
+only to a chat the person has messaged it in since this version was installed. Answers retried after an outage can arrive out of order;
 the receipt numbers show the real order. A question that takes many seconds makes the
 partner look slow, and repeated slow answers open the circuit breaker for a while. Try it
 (kills and restarts each company in turn):

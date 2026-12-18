@@ -152,7 +152,22 @@ CREATE TABLE IF NOT EXISTS bot_chats (
     platform        TEXT NOT NULL,
     chat_id         TEXT NOT NULL,
     conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    reference       TEXT NOT NULL DEFAULT '',     -- Teams: what is needed to write to this chat later (verified service URL, bot account)
     PRIMARY KEY (platform, chat_id)
+);
+-- Messages the bot sends on its own later (a partner's late answer), stored first and retried until accepted.
+CREATE TABLE IF NOT EXISTS bot_outbox (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    platform        TEXT NOT NULL,
+    chat_id         TEXT NOT NULL,
+    user_id         INTEGER NOT NULL,
+    conversation_id INTEGER NOT NULL,
+    text            TEXT NOT NULL,
+    state           TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','sent','failed')),
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at REAL NOT NULL DEFAULT 0,
+    created_at      REAL NOT NULL,
+    last_error      TEXT NOT NULL DEFAULT ''
 );
 -- Event ids already handled, so a redelivered message is answered once.
 CREATE TABLE IF NOT EXISTS bot_events (
@@ -279,6 +294,7 @@ _ADDED_COLUMNS = [
     ("totem_outbound", "receipt", "TEXT NOT NULL DEFAULT ''"),
     ("totem_outbound", "receipt_id", "TEXT NOT NULL DEFAULT ''"),
     ("totem_outbound", "found", "INTEGER"),
+    ("bot_chats", "reference", "TEXT NOT NULL DEFAULT ''"),
     ("totem_outbound", "state", "TEXT NOT NULL DEFAULT 'sent'"),
     ("totem_outbound", "question", "TEXT NOT NULL DEFAULT ''"),
     ("totem_outbound", "user_id", "INTEGER"),

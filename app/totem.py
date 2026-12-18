@@ -281,7 +281,7 @@ def flush(conn: sqlite3.Connection) -> int:
 
 def deliver_late(conn: sqlite3.Connection) -> int:
     """Put answers that arrived after the person stopped waiting into their conversation."""
-    from . import federation
+    from . import bots, federation
 
     now = time.time()
     # A question whose waiter vanished (the process restarted mid-wait) is treated as one nobody is waiting on.
@@ -304,8 +304,9 @@ def deliver_late(conn: sqlite3.Connection) -> int:
                 text = f"Your earlier question to {name} was not answered ({why}), and is no longer being sent:\n{quoted}"
             conn.execute("INSERT INTO messages (conversation_id, role, content, sources) VALUES (?, 'assistant', ?, ?)",
                          (r["cb_conversation_id"], text, json.dumps(sources)))
+            chats = bots.notify(conn, r["user_id"], r["cb_conversation_id"], text)  # the Slack/Teams chat it was asked in, if any
             audit.log(conn, r["user_id"], "partner_answer_delivered_late", partner=name, request_id=r["id"], answered=r["reply"] is not None,
-                      conversation_id=r["cb_conversation_id"])
+                      conversation_id=r["cb_conversation_id"], bot_chats=chats)
         conn.execute("UPDATE totem_outbound SET delivered = 1 WHERE id = ?", (r["id"],))
         conn.execute("UPDATE totem_outbox SET state = 'cancelled' WHERE id = ? AND state = 'queued'", (f"cb-q-{r['id']}",))
         conn.commit()
@@ -557,6 +558,12 @@ def poll_once(conn: sqlite3.Connection, replies_only: bool = False) -> int:
             # Even when the network cannot be reached: people are told about late answers and questions given up on.
             if not replies_only:
                 deliver_late(conn)
+                try:
+                    from . import bots
+
+                    bots.flush_outbox(conn)
+                except Exception:
+                    log.exception("Could not send queued Slack/Teams messages")
             conn.execute("DELETE FROM totem_inbound WHERE received_at < datetime('now', '-7 days')")
             conn.execute("DELETE FROM totem_outbound WHERE created_at < datetime('now', '-7 days')")
             conn.commit()

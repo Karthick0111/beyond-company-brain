@@ -1,6 +1,7 @@
 """Company Brain as an agent on Totem, against the stand-in service (twoco/fake_totem.py).
 The instance under test is "acme"; the test plays the other company, "borealis"."""
 import dataclasses
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -62,7 +63,7 @@ def net(client, conn, who, monkeypatch):
     federation.reset_breakers()
     for d in docs:
         knowledge.delete_document(conn, d)
-    for table in ("partners", "totem_inbound", "totem_outbound", "actions", "receipts", "partner_forwards", "totem_outbox"):
+    for table in ("partners", "totem_inbound", "totem_outbound", "actions", "receipts", "partner_forwards", "totem_outbox", "bot_outbox", "bot_chats"):
         conn.execute(f"DELETE FROM {table}")
     conn.execute("DELETE FROM teams WHERE name LIKE 'partner:%'")
     conn.commit()
@@ -313,3 +314,113 @@ def test_replies_wait_longer_between_attempts_and_outcomes_are_not_lost(net, con
     time_passes(conn)
     totem.poll_once(conn)
     assert sum("was declined" in x for x in net.heard()) == 1
+
+
+# ---------------------------------------------------------------- late answers in Slack and Teams
+
+class Chats:
+    """Stands in for both platforms' clients; `refuse` makes the next N sends fail."""
+
+    def __init__(self):
+        self.sent, self.refuse = [], 0
+
+    def _send(self, where, text):
+        if self.refuse > 0:
+            self.refuse -= 1
+            return False
+        self.sent.append((where, text))
+        return True
+
+    def post(self, channel, text, thread_ts=None):
+        return self._send(channel, text)
+
+    def send(self, reference, conversation_id, text):
+        return self._send((reference["serviceUrl"], conversation_id, reference["bot"]["id"]), text)
+
+
+def bot_time_passes(conn):
+    time_passes(conn)
+    conn.execute("UPDATE bot_outbox SET next_attempt_at = 0")
+    conn.commit()
+
+
+def test_a_late_answer_goes_to_the_slack_or_teams_chat_it_was_asked_in(net, conn, who, monkeypatch):
+    from app import bots
+
+    chats, erin_id = Chats(), who("erin").id
+    monkeypatch.setattr(bots, "slack_client", chats)
+    monkeypatch.setattr(bots, "teams_client", chats)
+    monkeypatch.setattr(bots, "slack_enabled", lambda: True)
+    monkeypatch.setattr(bots, "teams_enabled", lambda: True)
+    monkeypatch.setattr(federation, "settings", dataclasses.replace(federation.settings, federation_timeout_s=0.4))
+    net.hub.auto_reply[net.hub.address("borealis")] = lambda text: "**Lead time** is six weeks."
+
+    def settle(times=3):
+        for _ in range(times):
+            bot_time_passes(conn)
+            totem.poll_once(conn)
+
+    try:
+        # Slack: asked in a direct message while the network is down.
+        net.hub.down = True
+        first = bots.answer(conn, "slack", "D-ERIN", "erin@acme.test", "@borealis What is the lead time?")
+        assert "could not be sent" in first and "added to this conversation" in first
+        net.hub.down = False
+        chats.refuse = 1                                           # Slack itself fails once: stored, and tried again later
+        for _ in range(3):                                         # Totem's own waits pass; the bot message's wait does not
+            time_passes(conn)
+            totem.poll_once(conn)
+        assert chats.sent == [] and conn.execute("SELECT state, attempts FROM bot_outbox").fetchone()["attempts"] == 1
+        totem.poll_once(conn)                                      # not due yet
+        assert chats.sent == []
+        settle()
+        [(where, text)] = chats.sent
+        assert where == "D-ERIN" and "A late answer from borealis" in text and "*Lead time* is six weeks." in text and "What is the lead time?" in text
+        assert conn.execute("SELECT text FROM bot_outbox").fetchone()["text"] == ""              # not kept once sent
+        settle()
+        assert len(chats.sent) == 1                                # once
+
+        # Teams: written to the chat using what was stored when the person last wrote (service URL Microsoft vouched for).
+        net.hub.down = True
+        bots.answer(conn, "teams", "19:erin-chat", "erin@acme.test", "@borealis And the torque?")
+        conn.execute("UPDATE bot_chats SET reference = ? WHERE platform = 'teams'", (json.dumps({"serviceUrl": "https://smba.test/emea", "bot": {"id": "28:bot"}}),))
+        conn.commit()
+        net.hub.down = False
+        settle()
+        assert chats.sent[1][0] == ("https://smba.test/emea", "19:erin-chat", "28:bot") and "And the torque?" in chats.sent[1][1]
+
+        # Moved on: the person sent `new`, so the chat is no longer that conversation. It stays in the web conversation only.
+        net.hub.down = True
+        bots.answer(conn, "slack", "D-ERIN", "erin@acme.test", "@borealis Do you ship on Tuesdays?")
+        old = conn.execute("SELECT conversation_id FROM bot_chats WHERE platform = 'slack'").fetchone()["conversation_id"]
+        bots.answer(conn, "slack", "D-ERIN", "erin@acme.test", "new")
+        net.hub.down = False
+        settle()
+        assert len(chats.sent) == 2
+        assert any("Do you ship on Tuesdays?" in r["content"] and "late answer" in r["content"]
+                   for r in conn.execute("SELECT content FROM messages WHERE conversation_id = ?", (old,)))
+
+        # Account switched off while the answer was on its way: nothing is sent, and the reason is recorded.
+        net.hub.down = True
+        federation.reset_breakers()                                # (several outages in a row would otherwise pause questions to borealis)
+        asked = bots.answer(conn, "slack", "D-ERIN", "erin@acme.test", "@borealis Anything else?")
+        assert "could not be sent" in asked
+        net.hub.down = False
+        chats.refuse = 99                                          # the platform is failing, so the message is still queued...
+        settle()
+        assert conn.execute("SELECT COUNT(*) AS n FROM bot_outbox WHERE state = 'queued'").fetchone()["n"] == 1
+        chats.refuse = 0
+        conn.execute("UPDATE users SET active = 0 WHERE id = ?", (erin_id,))
+        conn.commit()
+        try:
+            settle()
+        finally:
+            conn.execute("UPDATE users SET active = 1 WHERE id = ?", (erin_id,))
+            conn.commit()
+        assert len(chats.sent) == 2
+        assert conn.execute("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'bot_late_answer_abandoned'").fetchone()["n"] >= 1
+        assert conn.execute("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'bot_late_answer_sent'").fetchone()["n"] >= 2
+    finally:
+        net.hub.down = False
+        conn.execute("DELETE FROM conversations WHERE user_id = ? AND id IN (SELECT cb_conversation_id FROM totem_outbound)", (erin_id,))
+        conn.commit()

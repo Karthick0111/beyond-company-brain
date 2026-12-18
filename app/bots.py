@@ -10,6 +10,10 @@ Rules both bots follow
     Guests, bots, people from another workspace/tenant and unknown emails get no answers.
   * Every incoming request is authenticated before anything else happens: Slack by its
     request signature, Teams by the Bot Framework's signed token.
+  * The bot writes first in one case only: a partner company's answer that arrived after
+    the person stopped waiting. It goes to the private chat the question was asked in, only
+    while that chat is still on the same conversation and the person's account is active.
+    It is stored before it is sent and retried for up to a day.
   * The platform is acknowledged at once and the answer is sent afterwards, because both
     platforms retry (and would duplicate) slow responses. Deliveries are de-duplicated.
 
@@ -27,6 +31,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import logging
 import re
 import sqlite3
@@ -137,13 +142,14 @@ class SlackClient:
         data = self._http.get("users.info", params={"user": user_id}).json()
         return data.get("user") or {} if data.get("ok") else {}
 
-    def post(self, channel: str, text: str, thread_ts: str | None = None) -> None:
+    def post(self, channel: str, text: str, thread_ts: str | None = None) -> bool:
         body = {"channel": channel, "text": text[:39000], "unfurl_links": False, "unfurl_media": False}
         if thread_ts:
             body["thread_ts"] = thread_ts
         data = self._http.post("chat.postMessage", json=body).json()
         if not data.get("ok"):
             log.warning("Slack refused a reply: %s", data.get("error"))
+        return bool(data.get("ok"))
 
 
 slack_client = None  # tests replace this
@@ -268,6 +274,16 @@ class TeamsClient:
             log.warning("Teams refused a reply: %s", r.status_code)
 
 
+    def send(self, reference: dict, conversation_id: str, text: str) -> bool:
+        """Write to a personal chat the bot has been messaged in before (not a reply to a particular message)."""
+        url = f"{reference['serviceUrl'].rstrip('/')}/v3/conversations/{conversation_id}/activities"
+        body = {"type": "message", "from": reference["bot"], "conversation": {"id": conversation_id}, "text": text[:25000], "textFormat": "markdown"}
+        r = self._http.post(url, json=body, headers=self._token("https://api.botframework.com/.default"))
+        if r.status_code >= 300:
+            log.warning("Teams refused a message: %s", r.status_code)
+        return r.status_code < 300
+
+
 teams_client = None  # tests replace this
 
 
@@ -298,6 +314,75 @@ def teams_activity(activity: dict) -> None:
             return
         email = _teams().user_email(sender["aadObjectId"]) if sender.get("aadObjectId") else None
         text = _MENTION.sub("", activity.get("text") or "")
-        _teams().reply(activity, answer(conn, "teams", conversation["id"], email, text))
+        reply = answer(conn, "teams", conversation["id"], email, text)
+        # Kept so a late partner answer can be written to this chat. The service URL is the one Microsoft's token vouched for.
+        conn.execute("UPDATE bot_chats SET reference = ? WHERE platform = 'teams' AND chat_id = ?",
+                     (json.dumps({"serviceUrl": activity["serviceUrl"], "bot": activity.get("recipient") or {}}), conversation["id"]))
+        conn.commit()
+        _teams().reply(activity, reply)
 
     _background(work)
+
+
+# ---------------------------------------------------------------- messages the bot sends later
+
+RETRY_SECONDS = (5, 30, 120, 600)
+KEEP_TRYING_HOURS = 24
+
+
+def notify(conn: sqlite3.Connection, user_id: int | None, conversation_id: int, text: str) -> int:
+    """Queue `text` for the private Slack/Teams chat this conversation is being held in, if there is one.
+
+    Only a chat still linked to this conversation, whose conversation belongs to this (active) person.
+    Someone who has since sent `new` gets it in the web conversation only. The caller commits."""
+    chats = conn.execute(
+        "SELECT b.platform, b.chat_id FROM bot_chats b JOIN conversations c ON c.id = b.conversation_id JOIN users u ON u.id = c.user_id "
+        "WHERE b.conversation_id = ? AND c.user_id = ? AND u.active = 1", (conversation_id, user_id)).fetchall()
+    for c in chats:
+        conn.execute("INSERT INTO bot_outbox (platform, chat_id, user_id, conversation_id, text, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                     (c["platform"], c["chat_id"], user_id, conversation_id, text, time.time()))
+    return len(chats)
+
+
+def _send_later(conn: sqlite3.Connection, row: sqlite3.Row) -> tuple[bool, str, bool]:
+    """(sent, why not, worth trying again)"""
+    chat_ = conn.execute(
+        "SELECT b.reference FROM bot_chats b JOIN conversations c ON c.id = b.conversation_id JOIN users u ON u.id = c.user_id "
+        "WHERE b.platform = ? AND b.chat_id = ? AND b.conversation_id = ? AND c.user_id = ? AND u.active = 1",
+        (row["platform"], row["chat_id"], row["conversation_id"], row["user_id"])).fetchone()
+    if chat_ is None:
+        return False, "the chat has moved on to another conversation, or the account is no longer active", False
+    text = _DOC.sub("", row["text"])
+    try:
+        if row["platform"] == "slack":
+            if not slack_enabled():
+                return False, "the Slack bot is not set up", False
+            ok = _slack().post(row["chat_id"], to_slack(text))
+        else:
+            reference = json.loads(chat_["reference"] or "{}")
+            if not teams_enabled() or not str(reference.get("serviceUrl", "")).startswith("https://"):
+                return False, "the Teams bot is not set up, or this chat cannot be written to", False
+            ok = _teams().send(reference, row["chat_id"], text)
+    except Exception as exc:  # network trouble, a bad response: all worth another try
+        return False, type(exc).__name__, True
+    return ok is not False, "" if ok is not False else "the platform refused the message", True
+
+
+def flush_outbox(conn: sqlite3.Connection) -> int:
+    """Send queued bot messages that are due. Returns how many are still waiting."""
+    now = time.time()
+    for row in conn.execute("SELECT * FROM bot_outbox WHERE state = 'queued' AND next_attempt_at <= ? ORDER BY id LIMIT 50", (now,)).fetchall():
+        sent, why, again = _send_later(conn, row)
+        if sent:
+            conn.execute("UPDATE bot_outbox SET state = 'sent', attempts = attempts + 1, text = '', last_error = '' WHERE id = ?", (row["id"],))
+            audit.log(conn, row["user_id"], "bot_late_answer_sent", platform=row["platform"], conversation_id=row["conversation_id"])
+        elif not again or now - row["created_at"] > KEEP_TRYING_HOURS * 3600:
+            conn.execute("UPDATE bot_outbox SET state = 'failed', attempts = attempts + 1, text = '', last_error = ? WHERE id = ?", (why, row["id"]))
+            audit.log(conn, row["user_id"], "bot_late_answer_abandoned", platform=row["platform"], conversation_id=row["conversation_id"], reason=why)
+        else:
+            wait = RETRY_SECONDS[min(row["attempts"], len(RETRY_SECONDS) - 1)]
+            conn.execute("UPDATE bot_outbox SET attempts = attempts + 1, next_attempt_at = ?, last_error = ? WHERE id = ?", (now + wait, why, row["id"]))
+        conn.commit()
+    conn.execute("DELETE FROM bot_outbox WHERE created_at < ?", (now - 7 * 86400,))
+    conn.commit()
+    return conn.execute("SELECT COUNT(*) AS n FROM bot_outbox WHERE state = 'queued'").fetchone()["n"]
