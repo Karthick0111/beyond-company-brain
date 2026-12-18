@@ -1,15 +1,35 @@
 # Company Brain
 
-**Beyond the company brain.** A company's assistant normally stops at the company's own
-walls: if the answer is not in your documents, tickets, chats or mail, you raise a ticket and
-wait. This one keeps going. When your own company has no answer, it asks the assistants of
-other companies that run a similar setup, over the [Totem](#totem-agent-network) agent
-network, without naming your company, the person asking, or the company that answers.
+A self-hosted company agent with memory. Employees chat with it; it answers from company
+knowledge and remembers things across conversations, but **only ever with what that person's
+job role and teams allow them to see**. One container, one data volume, no other services.
+
+And it goes **beyond the company brain**: when your own company has no answer, it asks the
+assistants of other companies that run a similar setup, over the
+[Totem](#totem-agent-network) agent network, without naming your company, the person asking,
+or the company that answers.
+
+### The company brain
+
+- **Access control by role and team.** Every answer is built only from documents that person
+  may read; confidential data is never shown to someone without access, and an administrator
+  is not a way around that. See [How access control works](#how-access-control-works).
+- **Company knowledge from where it lives.** Connectors for Google Drive (including PDF and
+  Office files), Slack, Confluence, Notion, Jira, GitHub, Linear, Microsoft Teams, SharePoint
+  and OneDrive, ServiceNow and named mailboxes, each keeping the source's own permissions.
+  See [Connectors](#connectors).
+- **Search by meaning and by keyword**, with sources cited on every answer. See [Search](#search).
+- **Single sign-on**, and **Slack and Teams bots** that answer only in a private chat.
+- **Actions with approval.** It can draft a ticket; a person approves before anything is created.
+- **Responsible AI.** Redaction of secrets and personal data, defence against instructions
+  hidden in documents, an audit log, rate limits, and a leak test you can run yourself. See
+  [Responsible AI](#responsible-ai).
+
+### Beyond the company brain
 
 What happens when an employee reports a problem:
 
-1. **Inside first.** It answers from what the company already knows, and **only with what
-   that person's job role and teams allow them to see**.
+1. **Inside first.** It answers from what the company already knows, within that person's access.
 2. **Then beyond.** If nothing inside answers it, the question goes, with names removed, to
    companies with a similar setup. A fix comes back with a track record: how many companies
    tried it and whether it worked.
@@ -18,11 +38,10 @@ What happens when an employee reports a problem:
 4. **Before you ask.** When several similar companies hit the same problem, the others are
    warned, so the fix is waiting before their first employee runs into it.
 
-The inside half is a self-hosted company agent with memory, role and team access control, and
-connectors to the usual tools: one container, one data volume, no other services. Several
-products do that part. The beyond half is what is new here; it is described under
-[Help from similar companies](#help-from-similar-companies-anonymous). It has been run
-between simulated companies on a stand-in for Totem, not yet on Totem itself.
+Partner companies can also be connected directly, with signed receipts both sides can verify.
+Several products do the company-brain half. The beyond half is what is new here; see
+[Help from similar companies](#help-from-similar-companies-anonymous). It has been run between
+simulated companies on a stand-in for Totem, not yet on Totem itself.
 
 ## Run it
 
