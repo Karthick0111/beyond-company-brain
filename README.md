@@ -62,6 +62,50 @@ endorsed by Totem.
 All of the Totem side has been run between simulated companies on a stand-in for Totem
 ([twoco/fake_totem.py](twoco/fake_totem.py)), not yet on Totem itself.
 
+## How a company uses it
+
+**1. IT sets it up, once**
+
+- **Install it.** One container with one data folder, on the company's own server or cloud.
+  Company data stays there. See [Run it](#run-it).
+- **Connect sign-in**, so people log in with their work account and their role and teams come
+  across. See [Single sign-on](#single-sign-on).
+- **Connect the knowledge.** Switch on the [connectors](#connectors) the company uses. Each
+  keeps the source's own permissions, so nobody gains access they did not have.
+- **Add a Claude API key** so answers are written and not just quoted.
+- **Say where tickets go** with `CB_HELPDESK_ROUTES`, for example VPN problems to the network
+  team in ServiceNow.
+
+**2. Employees use it, daily**
+
+- They ask in the web app, or by messaging the bot in Slack or Teams.
+- They get an answer with sources, built only from what their role allows. Two people asking
+  the same question can get different answers.
+- If nothing answers a problem, it drafts a ticket for the right team. The employee approves
+  it before anything is created.
+- When IT resolves the ticket, the fix is recorded, so the next person gets it at once.
+- People who use Claude or another assistant can connect it over
+  [MCP](#use-it-from-another-ai-assistant-mcp) with a personal token.
+
+**3. The company joins a network, if it wants the "beyond" part**
+
+- IT registers the assistant on Totem with `CB_TOTEM_API_KEY` and lists a relay.
+- From then on, a problem the company cannot answer is put anonymously to companies with a
+  similar setup. A fix comes back with a track record, and employees report whether it worked.
+- The administrator gets early warnings when several similar companies hit the same problem,
+  and chooses which to publish.
+- The administrator also chooses which of the company's own recorded fixes to share back.
+
+**Ongoing, for administrators:** review warnings, approve what is shared, read the audit log,
+manage users, and run the leak test after permission changes.
+
+**Where this stands.** Stages 1 and 2 are built and tested with sample data and simulated
+services; no connector, bot, sign-on provider or Claude-written answer has been run against
+the real thing yet. Stage 3 also needs what does not exist yet: a relay run by someone the
+members trust, and enough similar companies on it to be useful. One company alone gets
+nothing from it. The realistic path for a first customer is to adopt stages 1 and 2 on their
+own merits and gain stage 3 as other companies join.
+
 ## Screenshots
 
 The same question, two people. An HR manager asks about salary bands and gets the
