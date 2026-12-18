@@ -5,7 +5,7 @@ import dataclasses
 import pytest
 from fastapi.testclient import TestClient
 
-from app import actions, config, federation, knowledge, totem
+from app import actions, config, federation, knowledge, receipts, totem
 from app.agent import run_turn
 from twoco.fake_totem import Hub, make_app
 
@@ -52,14 +52,16 @@ def net(client, conn, who, monkeypatch):
         return r.json()["data"]
 
     n.say = say
-    n.heard = lambda sender="borealis": [m["content"]["text"] for m in hub.inbox(hub.address(sender), unread_only=False)]
+    n.raw = lambda sender="borealis": [m for m in hub.inbox(hub.address(sender), unread_only=False)]
+    n.heard = lambda sender="borealis": [receipts.split(m["content"]["text"])[0] for m in n.raw(sender)]
+    n.them, n.keys = them, keys
     n.waiting = lambda: len(hub.inbox(hub.address("acme")))
     yield n
     totem.reset()
     federation.reset_breakers()
     for d in docs:
         knowledge.delete_document(conn, d)
-    for table in ("partners", "totem_inbound", "totem_outbound", "actions"):
+    for table in ("partners", "totem_inbound", "totem_outbound", "actions", "receipts"):
         conn.execute(f"DELETE FROM {table}")
     conn.execute("DELETE FROM teams WHERE name LIKE 'partner:%'")
     conn.commit()

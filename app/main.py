@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import actions, agent, audit, bots, totem, chat as chat_mod, db, federation, guardrails, knowledge, memory, security, seed, sso, sync
+from . import actions, agent, audit, bots, receipts, totem, chat as chat_mod, db, federation, guardrails, knowledge, memory, security, seed, sso, sync
 from .access import CLASSIFICATIONS, Principal, label, load_principal
 from .config import settings
 
@@ -653,6 +653,7 @@ class TotemPeerIn(BaseModel):
     max_classification: int = Field(default=1, ge=0, le=3)
     outbound_max_taint: int = Field(default=1, ge=0, le=3)
     contact_email: str = Field(default="", max_length=200)
+    public_key: str = Field(default="", max_length=60)
 
 
 @app.get("/api/admin/totem")
@@ -664,12 +665,39 @@ def admin_totem(_: Principal = Depends(admin_user), conn: sqlite3.Connection = D
 def admin_totem_peer(body: TotemPeerIn, p: Principal = Depends(admin_user), conn: sqlite3.Connection = Depends(get_conn)):
     """Say which partner company a Totem address is. Until then that address is told only "not set up"."""
     try:
-        totem.add_peer(conn, body.name, body.address, body.max_classification, body.outbound_max_taint, body.contact_email)
+        totem.add_peer(conn, body.name, body.address, body.max_classification, body.outbound_max_taint, body.contact_email, body.public_key)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     audit.log(conn, p.id, "partner_added", partner=body.name.lower(), totem_address=body.address, max_classification=body.max_classification,
               contact=body.contact_email)
     return {"ok": True}
+
+
+def _partner_row(conn: sqlite3.Connection, name: str) -> sqlite3.Row:
+    row = conn.execute("SELECT * FROM partners WHERE name = ?", (name.strip().lower(),)).fetchone()
+    if row is None:
+        raise HTTPException(404, "No such partner")
+    return row
+
+
+@app.get("/api/admin/receipts")
+def admin_receipts(partner: str, p: Principal = Depends(admin_user), conn: sqlite3.Connection = Depends(get_conn)):
+    """This company's signed receipts with one partner, as a file anyone can check. Hashes and signatures only, no content."""
+    audit.log(conn, p.id, "receipts_exported", partner=partner.lower())
+    return receipts.bundle(conn, _partner_row(conn, partner))
+
+
+class ReceiptCheckIn(BaseModel):
+    partner: str = Field(min_length=1, max_length=60)
+    theirs: dict | None = None  # the partner's own export, to compare the two records
+
+
+@app.post("/api/admin/receipts/check")
+def admin_receipts_check(body: ReceiptCheckIn, _: Principal = Depends(admin_user), conn: sqlite3.Connection = Depends(get_conn)):
+    try:
+        return receipts.check(receipts.bundle(conn, _partner_row(conn, body.partner)), body.theirs)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise HTTPException(400, "That file is not a receipts export")
 
 
 @app.get("/api/admin/explain")

@@ -188,8 +188,28 @@ CREATE TABLE IF NOT EXISTS totem_outbound (
     message_id      TEXT NOT NULL DEFAULT '',
     conversation_id TEXT NOT NULL,
     reply           TEXT,
+    question_sha256 TEXT NOT NULL DEFAULT '',
+    receipt         TEXT NOT NULL DEFAULT '',     -- verified | unverified | none | invalid: why
     created_at      TEXT NOT NULL DEFAULT (datetime('now'))
 );
+-- Signed receipts for exchanges with partner companies: ones we issued and ones we were given. Hashes only, no content.
+CREATE TABLE IF NOT EXISTS receipts (
+    id                TEXT NOT NULL,                  -- SHA-256 of the signed body
+    role              TEXT NOT NULL CHECK (role IN ('issued','received')),
+    partner_id        INTEGER NOT NULL,
+    kind              TEXT NOT NULL,
+    seq               INTEGER NOT NULL,
+    prev              TEXT NOT NULL DEFAULT '',
+    exchange          TEXT NOT NULL,
+    body              TEXT NOT NULL,
+    signature         TEXT NOT NULL,
+    counter_body      TEXT NOT NULL DEFAULT '',
+    counter_signature TEXT NOT NULL DEFAULT '',
+    created_at        TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (role, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS receipts_issued_seq ON receipts (partner_id, seq) WHERE role = 'issued';
+CREATE UNIQUE INDEX IF NOT EXISTS receipts_issued_event ON receipts (partner_id, exchange, kind) WHERE role = 'issued';
 CREATE TABLE IF NOT EXISTS feedback (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
@@ -222,7 +242,9 @@ _ADDED_COLUMNS = [
     ("documents", "external_version", "TEXT NOT NULL DEFAULT ''"),
     ("documents", "synced_at", "TEXT"),
     ("partners", "totem_address", "TEXT NOT NULL DEFAULT ''"),  # their agent's address on Totem, if reached that way
-    ("partners", "contact_user_id", "INTEGER"),               # who here approves what they ask to have done                     # last time permissions were re-checked at the source
+    ("partners", "contact_user_id", "INTEGER"),
+    ("totem_outbound", "question_sha256", "TEXT NOT NULL DEFAULT ''"),
+    ("totem_outbound", "receipt", "TEXT NOT NULL DEFAULT ''"),               # who here approves what they ask to have done                     # last time permissions were re-checked at the source
 ]
 
 

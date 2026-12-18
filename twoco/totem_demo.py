@@ -5,6 +5,7 @@
 Starts a stand-in Totem network and two separate Company Brain instances, Acme Robotics and
 its supplier Borealis Parts, each connected to the network as an agent with its own key.
 Neither company can reach the other directly: everything goes through the network."""
+import json
 import os
 import secrets
 import subprocess
@@ -30,9 +31,12 @@ def main() -> None:
     try:
         acme.wait()
         borealis.wait()
-        acme.post("/api/admin/totem/peers", "admin@acme.test", {"name": "borealis", "address": "borealis@fake.totem"})
+        # The two administrators swap receipt keys (out of band in real life) when they list each other.
+        a_key = acme.get("/api/admin/totem", "admin@acme.test")["receipt_key"]
+        b_key = borealis.get("/api/admin/totem", "admin@borealis.test")["receipt_key"]
+        acme.post("/api/admin/totem/peers", "admin@acme.test", {"name": "borealis", "address": "borealis@fake.totem", "public_key": b_key})
         borealis.post("/api/admin/totem/peers", "admin@borealis.test", {"name": "acme", "address": "acme@fake.totem", "max_classification": 1,
-                                                                        "contact_email": "nora@borealis.test"})
+                                                                        "contact_email": "nora@borealis.test", "public_key": a_key})
         for title, classification, body in SHARED_WITH_ACME:
             borealis.post("/api/documents", "lena@borealis.test" if classification > 1 else "admin@borealis.test",
                           {"title": title, "body": body, "classification": classification,
@@ -58,6 +62,26 @@ def main() -> None:
         time.sleep(2)
         told = acme.get("/api/admin/audit", "admin@acme.test", params={"action": "totem_followup"})
         print(f"Nora declines it [{out['status']}]. Acme's log of what Borealis said afterwards: {[t['detail'].get('text') if isinstance(t.get('detail'), dict) else t.get('detail') for t in told]}")
+
+        # Signed receipts: each company exports what it holds; the checker needs neither database.
+        from app import receipts
+        time.sleep(1.5)
+        ours = acme.get("/api/admin/receipts", "admin@acme.test", params={"partner": "borealis"})
+        theirs = borealis.get("/api/admin/receipts", "admin@borealis.test", params={"partner": "acme"})
+        result = receipts.check(theirs, ours)
+        print(f"\nReceipts: Borealis signed {len(theirs['issued'])}, Acme holds {len(ours['received'])} of them and acknowledged "
+              f"{sum(1 for r in theirs['issued'] if r['counter_signature'])}. Checking the two exports against each other: "
+              f"{'everything checks out' if result['ok'] else result['problems']}")
+        kinds = [json.loads(r["body"])["kind"] for r in theirs["issued"]]
+        print(f"  kinds, in order: {kinds}")
+        answer_text = acme.post("/api/chat", "erin@acme.test", {"message": "@borealis " + ANSWERABLE[0][0]})["answer"]
+        print("  what Erin sees under an answer: " + next(line for line in answer_text.splitlines() if "receipt" in line.lower()))
+        forged = json.loads(json.dumps(theirs))
+        del forged["issued"][-1]                                   # Borealis later pretends it never declined the request
+        print("  if Borealis deletes its last receipt: " + "; ".join(receipts.check(forged, ours)["problems"]))
+        forged = json.loads(json.dumps(theirs))
+        forged["issued"][0]["body"] = forged["issued"][0]["body"].replace(forged["issued"][0]["body"][-40:-30], "0000000000")
+        print("  if Borealis edits a receipt:           " + receipts.check(forged, ours)["problems"][0])
     finally:
         acme.stop()
         borealis.stop()

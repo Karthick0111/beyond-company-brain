@@ -512,6 +512,30 @@ JSON shape of a message, so those field names are a guess, kept in one function
 
     uv run python -m twoco.totem_demo
 
+## Signed receipts
+
+Every answer, recorded request and decision sent to a partner over Totem carries a receipt
+signed by this company. The partner checks it, stores it and signs back an acknowledgement,
+so both companies hold the same statement with both signatures.
+
+- **What a receipt holds:** the kind of event, the message it belongs to, SHA-256 hashes of
+  the question and the answer, the outcome, a time, a running number and the previous
+  receipt's id. Hashes only: no content sits in the receipt log.
+- **What it settles:** the issuer cannot deny an answer or decision; the receiver cannot deny
+  getting it; neither can drop, reorder or edit history without the other's copy showing it;
+  and a message altered in transit fails the hash check and is reported to the person asking.
+- **Keys:** each company's receipt key is shown in the Totem card on the Admin screen. The two
+  administrators give each other their keys when they list each other. Without a key on file,
+  a partner's receipt is not trusted (and not reported as bad).
+- **Checking:** the Totem card has Check, Compare with their file and Download per company.
+  The same check runs offline, with no database or network, on exported files:
+
+      uv run python -m app.receipts check ours.json theirs.json
+
+Limits: a receipt does not show an answer was true; its time is the issuer's own clock; and a
+stolen key defeats it. Receipts are attached on the Totem path only, not on the direct
+partner connection. Tested between two instances over the stand-in network only.
+
 ## Responsible AI
 
 | Risk | What the app does |
@@ -534,6 +558,7 @@ app/embeddings.py  local embedding and reranking models
 app/chat.py        one chat turn, shared by the web app and the bots
 app/actions.py     ticket proposals that only their owner can approve
 app/bots.py        Slack and Microsoft Teams bots (private chats only)
+app/receipts.py    signed, numbered receipts and the offline checker
 app/totem.py       Company Brain as an agent on the Totem network
 app/federation.py  signed question exchange with partner companies
 app/explain.py     independent access rules: admin access check and leak-test oracle

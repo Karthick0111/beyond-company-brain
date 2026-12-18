@@ -177,15 +177,18 @@
         <table><thead><tr><th>Company</th><th>Address</th><th>May receive up to</th><th>Shared documents</th><th>Status</th></tr></thead><tbody id="partnerRows"></tbody></table></div>
       <div class="card"><h3 style="margin-top:0">Totem network <span class="notice" id="totemNote"></span></h3>
         <p class="sub">Totem decides who may message this assistant. This list decides what each of them may learn or ask for: an address that is not listed here is told nothing.</p>
-        <table><thead><tr><th>Company</th><th>Totem address</th><th>May receive up to</th><th>Shared documents</th><th>Approves their requests</th><th>Status</th><th></th></tr></thead><tbody id="totemRows"></tbody></table>
+        <table><thead><tr><th>Company</th><th>Totem address</th><th>May receive up to</th><th>Shared documents</th><th>Approves their requests</th><th>Signed receipts</th><th>Status</th><th></th></tr></thead><tbody id="totemRows"></tbody></table>
         <form id="totemForm" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
           <input id="tpName" placeholder="Company name" aria-label="Company name" required pattern="[A-Za-z0-9_\-]+" title="Letters, numbers, dashes and underscores" style="width:160px">
           <input id="tpAddress" placeholder="Their Totem address" aria-label="Their Totem address" required style="flex:1;min-width:200px">
           <select id="tpMax" aria-label="May receive up to" style="width:auto"><option value="0">Public only</option><option value="1" selected>Up to Internal</option><option value="2">Up to Confidential</option><option value="3">Up to Restricted</option></select>
           <input id="tpContact" type="email" placeholder="Who approves their requests (optional)" aria-label="Email of the person who approves their requests" style="flex:1;min-width:220px">
+          <input id="tpKey" placeholder="Their receipt key (optional)" aria-label="Their receipt key" style="flex:1;min-width:220px">
           <button>Save</button>
         </form>
-        <div class="notice" id="totemMsg" role="status"></div></div>
+        <p class="notice" style="margin:10px 0 0">Receipts: every answer and decision sent to a listed company is signed, and theirs are checked against the key you enter for them. Give them this company's receipt key: <code id="receiptKey"></code></p>
+        <input type="file" id="receiptFile" accept="application/json,.json" class="hidden" aria-label="The partner's receipts file">
+        <pre class="detail" id="totemMsg" role="status" style="white-space:pre-wrap"></pre></div>
       <div class="card"><h3 style="margin-top:0">People</h3>
         <table><thead><tr><th>Name</th><th>Role</th><th>Teams</th><th>Clearance</th><th>Status</th></tr></thead><tbody id="userRows"></tbody></table></div>
       <div class="card"><h3 style="margin-top:0">Connectors <span class="notice" id="connNote"></span></h3>
@@ -336,6 +339,19 @@ async function loadMemory() {
   $("memRows").innerHTML = items.map((m) => `<tr><td>${esc(m.content)}</td><td>${esc(m.scope)}${m.team ? ": " + esc(m.team) : ""} ${tag(m.classification, m.classification_label)}</td>
     <td>${esc(m.author)}</td><td>${m.mine || state.user.is_admin ? `<button class="link" data-forget="${m.id}">Forget</button>` : ""}</td></tr>`).join("") || '<tr><td colspan="4">Nothing remembered yet.</td></tr>';
 }
+async function showReceiptCheck(partner, theirs) {
+  try {
+    const r = await api("/api/admin/receipts/check", { method: "POST", body: { partner, theirs } });
+    $("totemMsg").textContent = `Receipts with ${partner}${theirs ? ", compared with their file" : ""}: ${r.ok ? "everything checks out" : r.problems.length + " problem(s)"}. ` +
+      `${r.counts.issued} sent, ${r.counts.acknowledged} acknowledged by them, ${r.counts.received} received.` +
+      (theirs ? "\nIn the lines below, A is this company and B is them." : "") +
+      r.problems.map((x) => "\nPROBLEM: " + x).join("") + r.notes.map((x) => "\nNote: " + x).join("");
+  } catch (err) { $("totemMsg").textContent = err.message; }
+}
+$("receiptFile").addEventListener("change", async (e) => {
+  const file = e.target.files[0]; if (!file) return;
+  try { showReceiptCheck(e.target.dataset.partner, JSON.parse(await file.text())); } catch (err) { $("totemMsg").textContent = "That file could not be read as a receipts file."; }
+});
 async function loadTotem() {
   let t;
   try { t = await api("/api/admin/totem"); } catch (err) { $("totemNote").textContent = err.message; return; }
@@ -343,15 +359,19 @@ async function loadTotem() {
     : t.error ? `${t.error} at ${t.base_url}.` : `Connected as ${t.address} at ${t.base_url}.`;
   const approver = (p) => !p.contact ? "Nobody: requests are refused" : t.requests_possible ? esc(p.contact) : `${esc(p.contact)} <span class="notice">(requests are off: set CB_TOTEM_REQUEST_ACTION)</span>`;
   $("totemRows").innerHTML = t.peers.map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(p.address)}</td><td>${esc(p.max_classification_label)}</td>
-    <td>${p.shared_documents} <span class="notice">(share with team ${esc(p.share_with_team)})</span></td><td>${approver(p)}</td><td>${p.enabled ? "Active" : "Disabled"}</td>
+    <td>${p.shared_documents} <span class="notice">(share with team ${esc(p.share_with_team)})</span></td><td>${approver(p)}</td>
+    <td>${p.receipts.issued} sent (${p.receipts.acknowledged} acknowledged), ${p.receipts.received} received${p.has_receipt_key ? "" : ' <span class="notice">(no key for them: theirs cannot be checked)</span>'}<br>
+      <button class="link" data-rc-check="${esc(p.name)}">Check</button> <button class="link" data-rc-compare="${esc(p.name)}">Compare with their file</button> <button class="link" data-rc-save="${esc(p.name)}">Download</button></td>
+    <td>${p.enabled ? "Active" : "Disabled"}</td>
     <td>${p.enabled ? `<button class="link" data-totem-off="${esc(p.name)}">Disable</button>` : `<button class="link" data-totem-edit='${esc(JSON.stringify(p))}'>Enable</button>`}
-      ${p.enabled ? `<button class="link" data-totem-edit='${esc(JSON.stringify(p))}'>Edit</button>` : ""}</td></tr>`).join("") || '<tr><td colspan="7">No companies listed. Nobody on Totem is answered yet.</td></tr>';
+      ${p.enabled ? `<button class="link" data-totem-edit='${esc(JSON.stringify(p))}'>Edit</button>` : ""}</td></tr>`).join("") || '<tr><td colspan="8">No companies listed. Nobody on Totem is answered yet.</td></tr>';
+  $("receiptKey").textContent = t.receipt_key;
 }
 $("totemForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   try {
     await api("/api/admin/totem/peers", { method: "POST", body: { name: $("tpName").value.trim(), address: $("tpAddress").value.trim(),
-      max_classification: Number($("tpMax").value), contact_email: $("tpContact").value.trim() } });
+      max_classification: Number($("tpMax").value), contact_email: $("tpContact").value.trim(), public_key: $("tpKey").value.trim() } });
     $("totemMsg").textContent = `Saved ${$("tpName").value.trim().toLowerCase()}. Share documents with team partner:${$("tpName").value.trim().toLowerCase()} to let them see anything.`;
     e.target.reset(); loadAdmin();
   } catch (err) { $("totemMsg").textContent = err.message; }
@@ -457,8 +477,19 @@ $("docForm").addEventListener("submit", async (e) => {
   } catch (err) { $("docError").textContent = err.message; }
 });
 document.addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-view],[data-q],[data-doc],[data-conv],[data-rate],[data-del],[data-forget],[data-sync],[data-approve],[data-cancel],[data-totem-off],[data-totem-edit]");
+  const t = e.target.closest("[data-view],[data-q],[data-doc],[data-conv],[data-rate],[data-del],[data-forget],[data-sync],[data-approve],[data-cancel],[data-totem-off],[data-totem-edit],[data-rc-check],[data-rc-compare],[data-rc-save]");
   if (!t) return;
+  if (t.dataset.rcCheck) { showReceiptCheck(t.dataset.rcCheck, null); return; }
+  if (t.dataset.rcCompare) { $("receiptFile").dataset.partner = t.dataset.rcCompare; $("receiptFile").value = ""; $("receiptFile").click(); return; }
+  if (t.dataset.rcSave) {
+    try {
+      const data = await api("/api/admin/receipts?partner=" + encodeURIComponent(t.dataset.rcSave));
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+      a.download = `receipts-with-${t.dataset.rcSave}.json`; a.click(); URL.revokeObjectURL(a.href);
+    } catch (err) { $("totemMsg").textContent = err.message; }
+    return;
+  }
   if (t.dataset.totemOff) {
     if (!confirm(`Stop answering ${t.dataset.totemOff} on Totem?`)) return;
     try { await api("/api/admin/partners/" + encodeURIComponent(t.dataset.totemOff), { method: "DELETE" }); $("totemMsg").textContent = `Disabled ${t.dataset.totemOff}.`; } catch (err) { $("totemMsg").textContent = err.message; }

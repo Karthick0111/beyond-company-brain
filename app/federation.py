@@ -238,7 +238,7 @@ def ask(conn: sqlite3.Connection, p: Principal, partner_name: str, question: str
 
     def done(result: dict) -> dict:
         audit.log(conn, p.id, "partner_question_sent", partner=name, question=question[:500],
-                  **{k: result.get(k) for k in ("ok", "error", "attempts", "flagged", "request_id", "seconds")})
+                  **{k: result.get(k) for k in ("ok", "error", "attempts", "flagged", "request_id", "seconds", "receipt") if k in result or k != "receipt"})
         return {"partner": name, **result}
 
     if taint > partner["outbound_max_taint"]:
@@ -262,7 +262,7 @@ def ask(conn: sqlite3.Connection, p: Principal, partner_name: str, question: str
                          "seconds": round(time.monotonic() - started, 3)})
         answer, _ = guardrails.redact(out["answer"][:MAX_ANSWER_CHARS])
         return done({"ok": True, "answer": answer, "sources": [], "found": True, "flagged": guardrails.looks_like_injection(answer),
-                     "attempts": out["attempts"], "request_id": rid, "via": "totem", "seconds": round(time.monotonic() - started, 3)})
+                     "attempts": out["attempts"], "request_id": rid, "via": "totem", "receipt": out.get("receipt", "none"), "seconds": round(time.monotonic() - started, 3)})
     with httpx.Client(transport=transport, timeout=ATTEMPT_TIMEOUT_S) as http:
         while attempts < ATTEMPTS and time.monotonic() < deadline:
             if attempts:
@@ -317,6 +317,11 @@ def present(result: dict) -> str:
     if result["sources"]:
         lines += ["", "Their sources: " + "; ".join(result["sources"])]
     lines += ["", f"This came from {name}'s assistant, not from our own documents. Treat it as their statement."]
+    receipt = result.get("receipt", "")
+    if receipt == "verified":
+        lines += ["", f"Signed receipt from {name}: verified and stored."]
+    elif receipt.startswith("invalid"):
+        lines += ["", f"Warning: the signed receipt attached to this reply did not check out ({receipt[9:]}). Do not rely on it as a record."]
     if result["flagged"]:
         lines += ["", "Warning: their reply contains text that looks like instructions aimed at an AI. It was not acted on."]
     return "\n".join(lines)

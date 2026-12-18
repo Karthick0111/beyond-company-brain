@@ -30,6 +30,7 @@ CB_TOTEM_REQUEST_ACTION (e.g. "jira:ops": where an approved partner request is f
 """
 from __future__ import annotations
 
+import base64
 import logging
 import re
 import sqlite3
@@ -38,7 +39,7 @@ import time
 
 import httpx
 
-from . import actions, audit, db, guardrails
+from . import actions, audit, db, guardrails, receipts
 from .access import label, load_principal
 from .config import settings
 
@@ -115,7 +116,7 @@ def parse(m: dict) -> dict:
 # ---------------------------------------------------------------- administration
 
 def add_peer(conn: sqlite3.Connection, name: str, address: str, max_classification: int = 1, outbound_max_taint: int = 1,
-             contact_email: str = "") -> int:
+             contact_email: str = "", public_key: str = "") -> int:
     """Say which partner company a Totem address is, and what that partner may receive."""
     name, address = name.strip().lower(), address.strip()
     contact = None
@@ -124,22 +125,32 @@ def add_peer(conn: sqlite3.Connection, name: str, address: str, max_classificati
         if row is None:
             raise ValueError("contact must be an active user here")
         contact = row["id"]
+    public_key = public_key.strip()
+    if public_key:
+        try:
+            ok = len(base64.b64decode(public_key, validate=True)) == 32
+        except ValueError:
+            ok = False
+        if not ok:
+            raise ValueError("the receipt key must be the base64 key shown on their Admin screen")
     if not address or conn.execute("SELECT 1 FROM partners WHERE totem_address = ? AND name != ?", (address, name)).fetchone():
         raise ValueError("that Totem address is empty or already belongs to another partner")
     conn.execute("INSERT OR IGNORE INTO teams (name) VALUES (?)", (f"partner:{name}",))
     team_id = conn.execute("SELECT id FROM teams WHERE name = ?", (f"partner:{name}",)).fetchone()["id"]
     conn.execute(
         "INSERT INTO partners (name, base_url, public_key, team_id, max_classification, outbound_max_taint, totem_address, contact_user_id) "
-        "VALUES (?, '', '', ?, ?, ?, ?, ?) ON CONFLICT (name) DO UPDATE SET totem_address = excluded.totem_address, "
+        "VALUES (?, '', ?, ?, ?, ?, ?, ?) ON CONFLICT (name) DO UPDATE SET totem_address = excluded.totem_address, "
         "contact_user_id = excluded.contact_user_id, max_classification = excluded.max_classification, "
-        "outbound_max_taint = excluded.outbound_max_taint, enabled = 1",
-        (name, team_id, max(0, min(3, max_classification)), max(0, min(3, outbound_max_taint)), address, contact))
+        "outbound_max_taint = excluded.outbound_max_taint, enabled = 1, "
+        "public_key = CASE WHEN excluded.public_key != '' THEN excluded.public_key ELSE partners.public_key END",
+        (name, public_key, team_id, max(0, min(3, max_classification)), max(0, min(3, outbound_max_taint)), address, contact))
     conn.commit()
     return conn.execute("SELECT id FROM partners WHERE name = ?", (name,)).fetchone()["id"]
 
 
 def status(conn: sqlite3.Connection) -> dict:
-    out = {"enabled": enabled(), "base_url": settings.totem_base_url, "request_action": settings.totem_request_action, "address": "", "error": ""}
+    from . import federation
+    out = {"enabled": enabled(), "receipt_key": federation.public_key(conn), "base_url": settings.totem_base_url, "request_action": settings.totem_request_action, "address": "", "error": ""}
     if enabled():
         try:
             out["address"] = identity().get("address", "")
@@ -148,6 +159,7 @@ def status(conn: sqlite3.Connection) -> dict:
     kind = settings.totem_request_action.partition(":")[0]
     out["requests_possible"] = bool(kind) and kind in actions.enabled()
     out["peers"] = [{"name": r["name"], "address": r["totem_address"], "enabled": bool(r["enabled"]), "share_with_team": f"partner:{r['name']}",
+                     "has_receipt_key": bool(r["public_key"]), "receipts": receipts.counts(conn, r["id"]),
                      "max_classification": r["max_classification"], "max_classification_label": label(r["max_classification"]),
                      "shared_documents": conn.execute("SELECT COUNT(*) AS n FROM document_acl WHERE kind = 'team' AND ref = ?", (str(r["team_id"]),)).fetchone()["n"],
                      "contact": (conn.execute("SELECT email FROM users WHERE id = ?", (r["contact_user_id"],)).fetchone() or {"email": ""})["email"]}
@@ -206,8 +218,15 @@ def _request(conn: sqlite3.Connection, partner: sqlite3.Row, msg: dict, title: s
     conn.execute("UPDATE totem_inbound SET action_id = ? WHERE id = ?", (proposal["id"], msg["id"]))
     conn.commit()
     audit.log(conn, None, "totem_request_received", partner=partner["name"], message_id=msg["id"], action_id=proposal["id"], title=proposal["title"])
-    return (f"Request received (reference R{proposal['id']}). A person at {settings.company_name} has to approve it; "
-            "nothing has been done yet. You will be told the outcome here.")
+    return _signed(conn, partner, msg, "request_received",
+                   f"Request received (reference R{proposal['id']}). A person at {settings.company_name} has to approve it; "
+                   "nothing has been done yet. You will be told the outcome here.", reference=f"R{proposal['id']}")
+
+
+def _signed(conn: sqlite3.Connection, partner: sqlite3.Row, msg: dict, kind: str, text: str, reference: str = "") -> str:
+    """The reply with a signed receipt attached: what was asked (as it arrived) and what was said, by hash."""
+    token = receipts.issue(conn, partner, kind, msg["id"], question_sha256=receipts.digest(msg["text"]), answer=text, reference=reference)
+    return text + receipts.TRAILER + token
 
 
 def _answer(conn: sqlite3.Connection, msg: dict) -> str | None:
@@ -241,7 +260,7 @@ def _answer(conn: sqlite3.Connection, msg: dict) -> str | None:
     titles = [s["title"] for s in result.sources]
     audit.log(conn, None, "partner_question_received", partner=partner["name"], request_id=msg["id"], via="totem", question=text[:500],
               documents_used=result.retrieved_doc_ids, mode=result.mode)
-    return answer + ("\n\nSources: " + "; ".join(titles) if titles else "")
+    return _signed(conn, partner, msg, "answer", answer + ("\n\nSources: " + "; ".join(titles) if titles else ""))
 
 
 def _handle(conn: sqlite3.Connection, msg: dict) -> None:
@@ -249,14 +268,39 @@ def _handle(conn: sqlite3.Connection, msg: dict) -> None:
         return
     # A message in a conversation WE started is the answer to our question (or a follow-up to it).
     # It is recorded and never answered, so two assistants cannot talk each other into a loop.
-    ours = conn.execute("SELECT o.id, o.reply, p.totem_address FROM totem_outbound o JOIN partners p ON p.id = o.partner_id "
+    if msg["text"].lstrip().startswith(receipts.ACK_PREFIX):
+        # A partner's signed acknowledgement of a receipt we issued. Stored; never answered.
+        partner = conn.execute("SELECT * FROM partners WHERE totem_address = ? AND enabled = 1", (msg["sender"],)).fetchone()
+        if partner is not None:
+            receipts.accept_ack(conn, partner, msg["text"])
+        _ack(msg["id"])
+        return
+    ours = conn.execute("SELECT o.id AS out_id, o.reply, o.message_id, o.question_sha256, p.* FROM totem_outbound o JOIN partners p ON p.id = o.partner_id "
                         "WHERE o.conversation_id = ?", (msg["conversation"],)).fetchone() if msg["conversation"] else None
     if ours is not None:
-        if ours["reply"] is None and msg["sender"] == ours["totem_address"]:
-            conn.execute("UPDATE totem_outbound SET reply = ? WHERE id = ?", (msg["text"][:MAX_REPLY], ours["id"]))
+        if msg["sender"] != ours["totem_address"]:
+            audit.log(conn, None, "totem_followup", sender=msg["sender"][:120], message_id=msg["id"], text="(not from the partner we asked; ignored)")
+            _ack(msg["id"])
+            return
+        text, token = receipts.split(msg["text"])
+        first = ours["reply"] is None
+        status, ack = "none", None
+        if token:
+            # The first message is the answer to our question; later ones (a decision on a request) name no question.
+            status, ack = receipts.accept(conn, ours, token, exchange=ours["message_id"], answer=text,
+                                          question_sha256=ours["question_sha256"] if first else None)
+        if first:
+            conn.execute("UPDATE totem_outbound SET reply = ?, receipt = ? WHERE id = ?", (text[:MAX_REPLY], status, ours["out_id"]))
             conn.commit()
         else:
-            audit.log(conn, None, "totem_followup", sender=msg["sender"][:120], message_id=msg["id"], text=guardrails.redact(msg["text"][:300])[0])
+            audit.log(conn, None, "totem_followup", sender=msg["sender"][:120], message_id=msg["id"], receipt=status,
+                      text=guardrails.redact(text[:300])[0])
+        if ack:
+            try:
+                _http().post(f"/messages/{msg['id']}/reply", json={"content": {"type": "text", "text": ack}},
+                             headers={"Idempotency-Key": f"cb-ack-{msg['id']}"})
+            except httpx.HTTPError:
+                pass  # they keep an unacknowledged receipt; ours is stored either way
         _ack(msg["id"])
         return
     seen = conn.execute("SELECT state, reply, received_at < datetime('now', '-2 minutes') AS stale FROM totem_inbound WHERE id = ?", (msg["id"],)).fetchone()
@@ -346,8 +390,13 @@ def action_decided(conn: sqlite3.Connection, action: dict) -> None:
             "expired": "was not approved in time"}.get(action["status"])
     if text is None:
         return
+    message = f"Request R{action['id']} {text}."
+    partner = conn.execute("SELECT p.* FROM partners p JOIN totem_inbound t ON t.partner_id = p.id WHERE t.id = ?", (row["id"],)).fetchone()
+    if partner is not None:
+        message += receipts.TRAILER + receipts.issue(conn, partner, "request_decided", row["id"], answer=message, outcome=action["status"],
+                                                     reference=f"R{action['id']}")
     try:
-        _http().post(f"/messages/{row['id']}/reply", json={"content": {"type": "text", "text": f"Request R{action['id']} {text}."}},
+        _http().post(f"/messages/{row['id']}/reply", json={"content": {"type": "text", "text": message}},
                      headers={"Idempotency-Key": f"cb-outcome-{action['id']}-{action['status']}"})
     except httpx.HTTPError:
         log.warning("Could not tell the partner the outcome of request %s", action["id"])
@@ -383,8 +432,8 @@ def exchange(conn: sqlite3.Connection, partner: sqlite3.Row, question: str, requ
     conversation = str((sent or {}).get("conversationId") or "")
     if not conversation:
         return {"ok": False, "error": error if sent is None else "Totem did not say which conversation the question is in", "attempts": attempts}
-    conn.execute("INSERT INTO totem_outbound (id, partner_id, message_id, conversation_id) VALUES (?, ?, ?, ?)",
-                 (request_id, partner["id"], str(sent.get("id") or ""), conversation))
+    conn.execute("INSERT INTO totem_outbound (id, partner_id, message_id, conversation_id, question_sha256) VALUES (?, ?, ?, ?, ?)",
+                 (request_id, partner["id"], str(sent.get("id") or ""), conversation, receipts.digest(question)))
     conn.commit()
     while time.monotonic() < deadline:
         if _worker is None:  # no background reader in this process: look ourselves
@@ -392,8 +441,8 @@ def exchange(conn: sqlite3.Connection, partner: sqlite3.Row, question: str, requ
                 poll_once(conn)
             except (httpx.HTTPError, ValueError):
                 pass
-        reply = conn.execute("SELECT reply FROM totem_outbound WHERE id = ?", (request_id,)).fetchone()["reply"]
-        if reply is not None:
-            return {"ok": True, "answer": reply, "attempts": attempts}
+        got = conn.execute("SELECT reply, receipt FROM totem_outbound WHERE id = ?", (request_id,)).fetchone()
+        if got["reply"] is not None:
+            return {"ok": True, "answer": got["reply"], "attempts": attempts, "receipt": got["receipt"]}
         time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
     return {"ok": False, "error": "they did not reply in time", "attempts": attempts}
