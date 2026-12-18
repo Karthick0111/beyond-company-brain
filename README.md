@@ -1,8 +1,28 @@
 # Company Brain
 
-A self-hosted company agent with memory. Employees chat with it; it answers from company
-knowledge and remembers things across conversations, but **only ever with what that person's
-job role and teams allow them to see**. One container, one data volume, no other services.
+**Beyond the company brain.** A company's assistant normally stops at the company's own
+walls: if the answer is not in your documents, tickets, chats or mail, you raise a ticket and
+wait. This one keeps going. When your own company has no answer, it asks the assistants of
+other companies that run a similar setup, over the [Totem](#totem-agent-network) agent
+network, without naming your company, the person asking, or the company that answers.
+
+What happens when an employee reports a problem:
+
+1. **Inside first.** It answers from what the company already knows, and **only with what
+   that person's job role and teams allow them to see**.
+2. **Then beyond.** If nothing inside answers it, the question goes, with names removed, to
+   companies with a similar setup. A fix comes back with a track record: how many companies
+   tried it and whether it worked.
+3. **Then your own IT.** If nobody has an answer, it drafts a ticket for the right team, and
+   records the fix once a person resolves it, so the next person is answered at once.
+4. **Before you ask.** When several similar companies hit the same problem, the others are
+   warned, so the fix is waiting before their first employee runs into it.
+
+The inside half is a self-hosted company agent with memory, role and team access control, and
+connectors to the usual tools: one container, one data volume, no other services. Several
+products do that part. The beyond half is what is new here; it is described under
+[Help from similar companies](#help-from-similar-companies-anonymous). It has been run
+between simulated companies on a stand-in for Totem, not yet on Totem itself.
 
 ## Run it
 
