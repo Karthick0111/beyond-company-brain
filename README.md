@@ -1,13 +1,13 @@
 # Company Brain
 
-A self-hosted company agent with memory. Employees chat with it; it answers from company
+An independent, self-hosted company agent with memory. Employees chat with it; it answers from company
 knowledge and remembers things across conversations, but **only ever with what that person's
 job role and teams allow them to see**. One container, one data volume, no other services.
 
 And it goes **beyond the company brain**: when your own company has no answer, it asks the
-assistants of other companies that run a similar setup, over the
-[Totem](#totem-agent-network) agent network, without naming your company, the person asking,
-or the company that answers.
+assistants of other companies that run a similar setup, without naming your company, the
+person asking, or the company that answers. It reaches them through a connector to the
+[Totem](#totem-agent-network) agent network.
 
 ### The company brain
 
@@ -38,10 +38,27 @@ What happens when an employee reports a problem:
 4. **Before you ask.** When several similar companies hit the same problem, the others are
    warned, so the fix is waiting before their first employee runs into it.
 
-Partner companies can also be connected directly, with signed receipts both sides can verify.
 Several products do the company-brain half. The beyond half is what is new here; see
-[Help from similar companies](#help-from-similar-companies-anonymous). It has been run between
-simulated companies on a stand-in for Totem, not yet on Totem itself.
+[Help from similar companies](#help-from-similar-companies-anonymous).
+
+### How it relates to Totem
+
+Company Brain is its own product. It is not part of Totem, and is not affiliated with or
+endorsed by Totem.
+
+- **It runs without Totem.** Everything under "The company brain" works on its own, and two
+  companies can also be connected directly, with signed receipts both sides can verify.
+- **Totem is a connection, like the others.** Setting `CB_TOTEM_API_KEY` registers this
+  assistant as one agent on the network, alongside whatever other agents are there. Totem
+  decides who may message it; Company Brain decides what each of them may learn or ask for.
+- **The network is what makes "beyond" possible.** Reaching companies you have no direct link
+  to, anonymously, needs a shared network and a neutral party in the middle (the relay). In
+  this project the relay is just another Company Brain instance in a different role. It is
+  the one party that knows who asked and who answered, so it is better run by someone every
+  member already trusts, such as the network's operator, than by any one member.
+
+All of the Totem side has been run between simulated companies on a stand-in for Totem
+([twoco/fake_totem.py](twoco/fake_totem.py)), not yet on Totem itself.
 
 ## Screenshots
 
