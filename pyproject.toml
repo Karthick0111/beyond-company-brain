@@ -1,7 +1,7 @@
 [project]
 name = "company-brain"
 version = "0.1.0"
-description = "A deployable company agent with memory, role/team access control and Responsible AI guardrails."
+description = "Beyond Company Brain: a deployable company agent with memory, role/team access control and Responsible AI guardrails, that can ask similar companies when its own has no answer."
 requires-python = ">=3.11"
 dependencies = [
     "anthropic>=1.0",

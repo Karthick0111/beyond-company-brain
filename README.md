@@ -1,4 +1,6 @@
-# Company Brain
+# Beyond Company Brain
+
+*Called Company Brain for short in the rest of this page.*
 
 An independent, self-hosted company agent with memory. Employees chat with it; it answers from company
 knowledge and remembers things across conversations, but **only ever with what that person's
@@ -805,7 +807,7 @@ goes to that assistant and so to its provider, which is the company's call to ma
 Connect Claude Code, for example:
 
 ```bash
-claude mcp add --transport http company-brain https://brain.example.com/mcp --header "Authorization: Bearer <your token>"
+claude mcp add --transport http beyond-company-brain https://brain.example.com/mcp --header "Authorization: Bearer <your token>"
 ```
 
 Try it locally (starts one company and connects with the official MCP client):

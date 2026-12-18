@@ -85,7 +85,7 @@ class _McpDoor:
         await self.rest(scope, receive, send)
 
 
-app = FastAPI(title="Company Brain", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
+app = FastAPI(title="Beyond Company Brain", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
 app.add_middleware(_McpDoor)
 
 
