@@ -186,6 +186,12 @@
         <div class="row" style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
           <select id="comAdd" aria-label="Add a product our documents do not mention" style="width:auto"></select>
           <button id="comAddBtn" type="button">Add to profile</button> <button id="comRebuild" type="button">Rebuild from documents</button></div>
+        <h4 style="margin:16px 0 4px">Warnings from similar companies</h4>
+        <p class="notice" id="comWarnNote"></p>
+        <table><thead><tr><th>Problem</th><th>Fix</th><th>Reported by</th><th>Status</th><th></th></tr></thead><tbody id="comWarnings"></tbody></table>
+        <div id="comPatternsBox" class="hidden"><h4 style="margin:16px 0 4px">Problems seen by this relay</h4>
+        <p class="notice" id="comPatternNote"></p>
+        <table><thead><tr><th>Problem</th><th>Systems</th><th>Members</th><th>Fix</th><th>Others warned</th></tr></thead><tbody id="comPatterns"></tbody></table></div>
         <h4 style="margin:16px 0 4px">Recorded fixes</h4>
         <p class="notice" id="comFixNote"></p>
         <table><thead><tr><th>Fix</th><th>Other companies</th><th></th></tr></thead><tbody id="comFixes"></tbody></table></div>
@@ -285,6 +291,10 @@ function actionCard(a) {
          <textarea id="fix-${a.id}" class="a-fix" rows="3" placeholder="What fixed it?"></textarea><button data-fix="${a.id}">Record the fix</button>`}</div>`;
 }
 
+function outcomeAsk(id, outcome) {
+  return outcome ? `<div class="notice">You reported that this fix ${outcome === "worked" ? "worked" : "did not work"}. That was passed on without your name.</div>`
+    : `<div class="notice outcome">Did this fix work? <button data-outcome="${id}|1">It worked</button> <button data-outcome="${id}|0">It did not</button></div>`;
+}
 function addMessage(m) {
   $("emptyState").classList.add("hidden");
   const el = document.createElement("div");
@@ -295,6 +305,7 @@ function addMessage(m) {
     if (m.sources && m.sources.length)
       html += '<div class="sources"><span>Sources:</span>' + m.sources.map((s) =>
         (s.partner ? `<span class="source">${esc(s.title)}</span>` : `<button class="source" data-doc="${s.id}">${esc(s.title)} ${tag(s.classification, s.classification_label)}</button>`) + (/^https:\/\//.test(s.url || "") ? `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer" title="Open original">↗</a>` : "")).join("") + "</div>";
+    (m.sources || []).filter((s) => s.community_answer).forEach((s) => { html += outcomeAsk(s.community_answer, s.outcome); });
     if (m.actions && m.actions.length) html += m.actions.map(actionCard).join("");
     if (m.note) html += `<div class="notice">${esc(m.note)}</div>`;
     if (m.redacted && m.redacted.length) html += `<div class="notice">Removed for safety: ${esc(m.redacted.join(", "))}.</div>`;
@@ -451,6 +462,19 @@ function showCommunity(c) {
   $("comProfile").innerHTML = c.profile.map((f) => `<tr><td>${esc(f.label)}</td><td>${esc(f.product)}</td><td>${f.manual && !f.documents ? "added by hand" : f.documents}</td>
     <td>${f.used ? "Yes" : f.enabled ? "No: too few mentions" : "No: switched off"}</td>
     <td><button class="link" data-fact="${esc(f.category)}|${esc(f.product)}|${f.used ? 0 : 1}">${f.used ? "Switch off" : "Use it"}</button></td></tr>`).join("") || '<tr><td colspan="5">Nothing recognised in the documents yet.</td></tr>';
+  const record = (w) => (w.worked || w.failed) ? `worked for ${w.worked}, not for ${w.failed}` : "no reports yet";
+  $("comWarnNote").textContent = c.advisory_mode === "off" ? "Warnings are switched off (CB_COMMUNITY_ADVISORIES=off)."
+    : "When several companies with a setup like ours report the same problem, the relay tells us. Only warnings that match our setup are kept. "
+      + (c.advisory_mode === "auto" ? "They are published to everyone here automatically, unless they contain text aimed at an AI." : "Employees see one only after you publish it.");
+  $("comWarnings").innerHTML = c.advisories.map((w) => `<tr><td>${esc(w.problem)}<div class="notice">${esc(w.systems)}</div></td>
+    <td>${w.fix ? esc(w.fix) + `<div class="notice">Track record: ${record(w)}</div>` : "No fix known yet"}${w.flagged ? '<div class="notice">Contains text that looks like instructions aimed at an AI. Read with care.</div>' : ""}</td>
+    <td>${w.companies} companies</td><td>${w.state === "new" ? "Waiting for review" : w.state === "published" ? "Published to everyone" : "Dismissed"}</td>
+    <td>${w.state !== "published" ? `<button class="link" data-advisory="${w.id}|publish">Publish</button> ` : ""}${w.state !== "dismissed" ? `<button class="link" data-advisory="${w.id}|dismiss">Dismiss</button>` : ""}</td></tr>`).join("")
+    || '<tr><td colspan="5">No warnings.</td></tr>';
+  $("comPatternsBox").classList.toggle("hidden", !c.members);
+  $("comPatternNote").textContent = `Other members are warned once ${c.alert_members} different members report the same problem. Counts only; nothing here says which member.`;
+  $("comPatterns").innerHTML = c.patterns.map((x) => `<tr><td>${esc(x.problem)}</td><td>${esc(x.systems)}</td><td>${x.companies}</td>
+    <td>${x.has_fix ? record(x) : "None yet"}</td><td>${x.warned ? "Yes" : "No"}</td></tr>`).join("") || '<tr><td colspan="5">Nothing in the last day.</td></tr>';
   const have = new Set(c.profile.map((f) => f.category + "|" + f.product));
   $("comAdd").innerHTML = Object.entries(c.catalogue).flatMap(([cat, ps]) => ps.filter((p) => !have.has(cat + "|" + p)).map((p) => `<option value="${esc(cat)}|${esc(p)}">${esc(c.labels[cat] || cat)}: ${esc(p)}</option>`)).join("");
   $("comFixNote").textContent = c.relay ? "Fixes people recorded on resolved tickets. Everyone here can find them. Sharing one lets companies with a similar setup receive it, with our names removed."
@@ -572,7 +596,7 @@ $("docForm").addEventListener("submit", async (e) => {
   } catch (err) { $("docError").textContent = err.message; }
 });
 document.addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-view],[data-q],[data-doc],[data-conv],[data-rate],[data-del],[data-forget],[data-sync],[data-approve],[data-cancel],[data-fix],[data-fact],[data-share],[data-totem-off],[data-totem-edit],[data-rc-check],[data-rc-compare],[data-rc-save]");
+  const t = e.target.closest("[data-view],[data-q],[data-doc],[data-conv],[data-rate],[data-del],[data-forget],[data-sync],[data-approve],[data-cancel],[data-fix],[data-outcome],[data-advisory],[data-fact],[data-share],[data-totem-off],[data-totem-edit],[data-rc-check],[data-rc-compare],[data-rc-save]");
   if (!t) return;
   if (t.dataset.rcCheck) { showReceiptCheck(t.dataset.rcCheck, null); return; }
   if (t.dataset.rcCompare) { $("receiptFile").dataset.partner = t.dataset.rcCompare; $("receiptFile").value = ""; $("receiptFile").click(); return; }
@@ -595,6 +619,17 @@ document.addEventListener("click", async (e) => {
     $("tpName").value = p.name; $("tpAddress").value = p.address; $("tpMax").value = String(p.max_classification); $("tpContact").value = p.contact || "";
     $("tpOnward").value = String(Math.min(1, p.onward_max_classification)); $("tpRole").value = p.role || "partner"; $("tpForward").value = p.forward_to.join(", ");
     $("totemMsg").textContent = "Check the details and press Save."; $("tpAddress").focus(); return;
+  }
+  if (t.dataset.outcome) {
+    const [id, worked] = t.dataset.outcome.split("|");
+    try { const r = await api(`/api/community/answers/${id}/outcome`, { method: "POST", body: { worked: worked === "1" } }); t.closest(".outcome").outerHTML = outcomeAsk(id, r.outcome); }
+    catch (err) { alert(err.message); }
+    return;
+  }
+  if (t.dataset.advisory) {
+    const [id, action] = t.dataset.advisory.split("|");
+    try { showCommunity(await api(`/api/admin/community/advisories/${id}`, { method: "POST", body: { action } })); } catch (err) { alert(err.message); }
+    return;
   }
   if (t.dataset.fix) {
     const card = t.closest(".action");

@@ -63,6 +63,10 @@ class Settings:
     community_threshold: float  # share of the asker's setup facts we must share to count as similar
     exchange_min_members: int  # relay: other members needed before a question is passed on
     exchange_wait_s: float  # relay: how long to wait for members
+    exchange_alert_members: int  # relay: different members with the same problem before the others are warned
+    exchange_alert_hours: float  # relay: how far back "the same problem" is looked for
+    exchange_same_problem: float  # relay: how alike two questions must be (0-1) to count as the same problem
+    community_advisories: str  # warnings from the relay: review (an administrator publishes) | auto | off
     anonymize_terms: tuple[str, ...]  # extra names (products, offices, projects) to strip from anything sent to other companies
     network_check_hosts: tuple[str, ...]  # host[:port] entries used only to tell "our network is down" from "a partner is down"
     federation_inbound_per_minute: int
@@ -220,6 +224,11 @@ class Settings:
             community_threshold=float(os.environ.get("CB_COMMUNITY_THRESHOLD", "0.5")),
             exchange_min_members=int(os.environ.get("CB_EXCHANGE_MIN_MEMBERS", "2")),
             exchange_wait_s=float(os.environ.get("CB_EXCHANGE_WAIT_S", "8")),
+            exchange_alert_members=max(2, int(os.environ.get("CB_EXCHANGE_ALERT_MEMBERS", "3"))),
+            exchange_alert_hours=float(os.environ.get("CB_EXCHANGE_ALERT_HOURS", "24")),
+            exchange_same_problem=float(os.environ.get("CB_EXCHANGE_SAME_PROBLEM", "0.87")),
+            community_advisories=(os.environ.get("CB_COMMUNITY_ADVISORIES", "review").strip().lower() if os.environ.get("CB_COMMUNITY_ADVISORIES", "review").strip().lower()
+                                  in ("review", "auto", "off") else "review"),
             anonymize_terms=tuple(t.strip() for t in os.environ.get("CB_ANONYMIZE_TERMS", "").split(",") if t.strip()),
             network_check_hosts=tuple(h.strip() for h in os.environ.get("CB_NETWORK_CHECK_HOSTS", "").split(",") if h.strip()),
             federation_inbound_per_minute=int(os.environ.get("CB_FEDERATION_INBOUND_PER_MIN", "30")),

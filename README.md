@@ -774,6 +774,58 @@ Try it (four local instances and a stand-in network and ticket system):
 
     uv run python -m twoco.helpdesk_demo
 
+### Fixes with a track record
+
+An answer from another company is a claim. This makes it a claim with evidence.
+
+- Each answer the relay passes on carries a reference. The person who received it is asked
+  "Did this fix work?" (web chat only, not yet in Slack or Teams). Their yes or no goes to the
+  relay with that reference and nothing else: no name, no question text.
+- The relay accepts a report only from the member it gave that answer to, counts each member
+  once per fix (its latest report wins), and tells the next asker: "worked for 3, did not work
+  for 1". The counts are inside the relay's signed receipt.
+- When several members have an answer, the relay passes on the one with the best record.
+- The member that owns the fix names it to the relay with an opaque id (a hash). The asker
+  never sees that id or who answered.
+
+### Early warning
+
+- The relay groups recent questions that describe the same problem on a compatible setup.
+  When `CB_EXCHANGE_ALERT_MEMBERS` different members (default 3) have asked within
+  `CB_EXCHANGE_ALERT_HOURS`, it sends the others a warning: the setup, how many companies,
+  the problem text, and the fix and its record if one is known. If the fix turns up later,
+  one follow-up is sent.
+- A member keeps a warning only if the setup matches its own. It replies "Noted." either way,
+  so the relay does not learn who matched.
+- An administrator sees it in Admin under "Warnings from similar companies" and is emailed.
+  Employees see nothing until the administrator publishes it. Published, it is a document
+  everyone can find, which opens by saying it is not from your own IT. With a fix in it, the
+  next employee who hits the problem is answered at home and no question leaves the company.
+  A fix that arrives for a warning already published goes back to review first.
+- `CB_COMMUNITY_ADVISORIES=auto` publishes without review, except text that looks like
+  instructions aimed at an AI. `off` keeps nothing.
+
+Try it (six local instances: a relay and five companies):
+
+    uv run python -m twoco.warning_demo
+
+Limits of these two, plainly:
+
+- **The relay now remembers more.** To group problems it keeps each question's text, setup and
+  who asked for the alert window, plus who answered and who reported what. It was already the
+  party you have to trust; this raises the cost of it being breached or dishonest. Nothing
+  deletes these rows after the window yet.
+- **A warning with a fix is pushed to every other member**, similar or not; the ones that do
+  not match are trusted to discard it. Share fixes with that in mind.
+- **"The same problem" is a similarity score with a narrow margin.** On hand-made examples,
+  rewordings of one problem scored 0.88 to 0.95 and different problems with the same product
+  0.76 to 0.85; the cut is 0.87. Expect some missed and some wrong groupings. Without the
+  embedding model it falls back to shared words, which is much cruder.
+- **A member can lie** about whether a fix worked. One vote per member limits the damage; it
+  does not prevent a few colluding members from inflating a bad fix.
+- Early warning needs enough similar members to be worth anything. It has only been run with
+  simulated companies on the stand-in network, not on Totem.
+
 ## Email alerts to administrators
 
 Optional; off until `CB_SMTP_HOST` and `CB_SMTP_FROM` are set (see `.env.example`). Today

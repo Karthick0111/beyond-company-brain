@@ -568,6 +568,33 @@ def record_fix(action_id: int, body: FixIn, p: Principal = Depends(current_user)
         raise HTTPException(exc.status, exc.message)
 
 
+class OutcomeIn(BaseModel):
+    worked: bool
+
+
+@app.post("/api/community/answers/{answer_id}/outcome")
+def community_outcome(answer_id: int, body: OutcomeIn, p: Principal = Depends(current_user), conn: sqlite3.Connection = Depends(get_conn)):
+    """The person who got a fix from a similar company says whether it worked. Passed to the relay without their name."""
+    try:
+        return community.report_outcome(conn, p, answer_id, body.worked)
+    except LookupError:
+        raise HTTPException(404, "Not found")
+
+
+class AdvisoryIn(BaseModel):
+    action: str = Field(pattern=r"^(publish|dismiss)$")
+
+
+@app.post("/api/admin/community/advisories/{advisory_id}")
+def admin_advisory(advisory_id: int, body: AdvisoryIn, p: Principal = Depends(admin_user), conn: sqlite3.Connection = Depends(get_conn)):
+    """Publish a warning from similar companies to everyone here, or dismiss it."""
+    try:
+        (community.publish_advisory if body.action == "publish" else community.dismiss_advisory)(conn, advisory_id, p.id)
+    except LookupError:
+        raise HTTPException(404, "Not found")
+    return community.status(conn)
+
+
 @app.get("/api/admin/community")
 def admin_community(_: Principal = Depends(admin_user), conn: sqlite3.Connection = Depends(get_conn)):
     return community.status(conn)

@@ -165,6 +165,55 @@ CREATE TABLE IF NOT EXISTS setup_profile (
     manual    INTEGER NOT NULL DEFAULT 0,   -- added by an administrator
     PRIMARY KEY (category, product)
 );
+-- Member: answers our people got from similar companies, so they can say whether the fix worked.
+CREATE TABLE IF NOT EXISTS community_answers (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id         INTEGER NOT NULL,
+    conversation_id INTEGER,
+    ref             TEXT NOT NULL DEFAULT '',     -- the relay's reference for this answer
+    question        TEXT NOT NULL DEFAULT '',
+    outcome         TEXT NOT NULL DEFAULT '',     -- '' | worked | failed
+    created_at      TEXT NOT NULL DEFAULT (datetime('now'))
+);
+-- Member: warnings from the relay about a problem several similar companies are having.
+CREATE TABLE IF NOT EXISTS community_advisories (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    ref         TEXT NOT NULL UNIQUE,
+    context     TEXT NOT NULL,
+    companies   INTEGER NOT NULL DEFAULT 0,
+    problem     TEXT NOT NULL,
+    fix         TEXT NOT NULL DEFAULT '',
+    worked      INTEGER NOT NULL DEFAULT 0,
+    failed      INTEGER NOT NULL DEFAULT 0,
+    flagged     INTEGER NOT NULL DEFAULT 0,
+    state       TEXT NOT NULL DEFAULT 'new',      -- new | published | dismissed
+    doc_id      INTEGER,
+    received_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+-- Relay: every question passed on, who answered, and whether the asker later said it worked.
+CREATE TABLE IF NOT EXISTS community_relayed (
+    ref         TEXT PRIMARY KEY,
+    asker_id    INTEGER NOT NULL,
+    answerer_id INTEGER,
+    fix_id      TEXT NOT NULL DEFAULT '',         -- the answerer's own opaque name for the fix it gave
+    cluster_id  INTEGER,
+    outcome     TEXT NOT NULL DEFAULT '',
+    created_at  REAL NOT NULL
+);
+-- Relay: the same problem asked about by different members.
+CREATE TABLE IF NOT EXISTS community_clusters (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    context        TEXT NOT NULL,
+    question       TEXT NOT NULL,
+    fix            TEXT NOT NULL DEFAULT '',
+    fix_answerer   INTEGER,
+    fix_id         TEXT NOT NULL DEFAULT '',
+    first_at       REAL NOT NULL,
+    last_at        REAL NOT NULL,
+    alerted_at     REAL,
+    fix_alerted_at REAL
+);
 -- Alert emails to administrators, stored first and retried until the mail server accepts them.
 CREATE TABLE IF NOT EXISTS mail_outbox (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,

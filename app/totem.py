@@ -431,14 +431,8 @@ def _answer(conn: sqlite3.Connection, msg: dict) -> str | None:
         return "That message is empty or too long to handle."
     from . import community
 
-    if msg["text"].lstrip().startswith(community.MARK):
-        # An anonymous question for companies with a similar setup. Who we are to the sender decides what happens.
-        if partner["role"] == "member":
-            return community.relay(conn, partner, msg)
-        if partner["role"] == "exchange":
-            return community.answer(conn, partner, msg)
-        audit.log(conn, None, "partner_request_rejected", partner=partner["name"], reason="community question from a plain partner", via="totem")
-        return "Anonymous community questions are not accepted from you."
+    if msg["text"].lstrip().startswith(community.MARKS):
+        return community.inbound(conn, partner, msg)  # anonymous questions, outcomes and warnings; who the sender is to us decides
     try:
         meta, text = _unwrap(msg["text"].strip())
     except (ValueError, TypeError):

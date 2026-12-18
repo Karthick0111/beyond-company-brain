@@ -43,6 +43,9 @@ from .access import Principal
 from .config import settings
 
 MARK = "[community-question v1] "
+OUTCOME_MARK = "[community-outcome v1] "      # a member tells the relay whether the answer it was given worked
+ADVISORY_MARK = "[community-advisory v1] "    # the relay warns members that several of them have the same problem
+MARKS = (MARK, OUTCOME_MARK, ADVISORY_MARK)
 MIN_DOCUMENTS = 2        # a product counts as "we use this" once this many documents mention it
 MAX_FANOUT = 8
 NOT_SIMILAR = "Not a similar setup."
@@ -260,7 +263,8 @@ def status(conn: sqlite3.Connection) -> dict:
     members = conn.execute("SELECT COUNT(*) AS n FROM partners WHERE role = 'member' AND enabled = 1").fetchone()["n"]
     return {"relay": relay["name"] if relay else None, "share_with_team": f"partner:{relay['name']}" if relay else "", "members": members,
             "min_members": settings.exchange_min_members, "auto": settings.community_auto, "threshold": settings.community_threshold,
-            "routes": settings.helpdesk_routes, "profile": facts(conn), "fixes": fixes(conn),
+            "routes": settings.helpdesk_routes, "profile": facts(conn), "fixes": fixes(conn), "advisories": advisories(conn),
+            "advisory_mode": settings.community_advisories, "patterns": patterns(conn) if members else [], "alert_members": settings.exchange_alert_members,
             "catalogue": {cat: sorted(products) for cat, products in CATALOGUE.items()}, "labels": LABELS}
 
 
@@ -271,14 +275,23 @@ def wrap(context: dict, question: str) -> str:
 
 
 def header(context: dict) -> str:
-    return MARK + base64.urlsafe_b64encode(json.dumps({"context": context}, separators=(",", ":"), sort_keys=True).encode()).decode() + "\n"
+    return _pack(MARK, {"context": context})
 
 
-def unwrap(text: str) -> tuple[dict, str]:
-    """(setup facts, question). Raises ValueError unless every fact is a product from the catalogue: nothing free-form rides along."""
-    head, _, question = text[len(MARK):].partition("\n")
+def _pack(mark: str, meta: dict) -> str:
+    return mark + base64.urlsafe_b64encode(json.dumps(meta, separators=(",", ":"), sort_keys=True).encode()).decode() + "\n"
+
+
+def _unpack(text: str, mark: str) -> tuple[dict, str]:
+    head, _, rest = text.strip()[len(mark):].partition("\n")
     meta = json.loads(base64.urlsafe_b64decode(head.strip().encode()))
-    context = meta.get("context") if isinstance(meta, dict) else None
+    if not isinstance(meta, dict):
+        raise ValueError("bad header")
+    return meta, rest.strip()
+
+
+def _checked(context) -> dict:
+    """Setup facts as received, or ValueError unless every one is a product from the catalogue: nothing free-form rides along."""
     if not isinstance(context, dict) or len(context) > len(CATALOGUE):
         raise ValueError("bad header")
     clean = {}
@@ -286,9 +299,29 @@ def unwrap(text: str) -> tuple[dict, str]:
         if cat not in CATALOGUE or not isinstance(products, list) or not products or any(p not in CATALOGUE[cat] for p in products):
             raise ValueError("bad header")
         clean[cat] = sorted(set(products))
-    if not question.strip():
+    return clean
+
+
+def unwrap(text: str) -> tuple[dict, str]:
+    """(setup facts, question) of an anonymous question."""
+    meta, question = _unpack(text, MARK)
+    if not question:
         raise ValueError("no question")
-    return clean, question.strip()
+    return _checked(meta.get("context")), question
+
+
+def _receipt(conn: sqlite3.Connection, receipt_id: str) -> dict:
+    """What the other side signed for one reply (stored when it was verified)."""
+    row = conn.execute("SELECT body FROM receipts WHERE role = 'received' AND id = ?", (receipt_id or "",)).fetchone()
+    try:
+        return json.loads(row["body"]) if row else {}
+    except ValueError:
+        return {}
+
+
+def _counts(value) -> dict:
+    value = value if isinstance(value, dict) else {}
+    return {k: max(0, int(value.get(k) or 0)) if isinstance(value.get(k), int) else 0 for k in ("worked", "failed")}
 
 
 def describe(context: dict) -> str:
@@ -313,7 +346,9 @@ def ask(conn: sqlite3.Connection, p: Principal, question: str, taint: int = 0, c
         return {"ok": False, "asked": False, "context": context,
                 "error": "Other companies were not asked: nothing in our setup profile says what a similar company would look like for this question."}
     result = federation.ask(conn, p, relay["name"], scrub(conn, question), taint, conversation_id, prefix=header(context))
-    return {**result, "asked": bool(result.get("attempts")), "context": context, "answered": bool(result["ok"] and result.get("found"))}
+    signed = _receipt(conn, result.get("receipt_id", "")) if result.get("receipt") == "verified" else {}
+    return {**result, "asked": bool(result.get("attempts")), "context": context, "answered": bool(result["ok"] and result.get("found")),
+            "ref": str(signed.get("answer_ref") or "")[:64], "track": _counts(signed.get("track"))}
 
 
 def present(result: dict) -> str:
@@ -321,6 +356,12 @@ def present(result: dict) -> str:
     lines = ["**A company with a similar setup says:**", "", "\n".join("> " + line for line in result["answer"].splitlines()), "",
              f"They were matched on: {describe(result['context'])}. This is another company's statement, not ours: "
              "treat it as a suggestion and check it before changing anything."]
+    track = result.get("track") or {}
+    if track.get("worked") or track.get("failed"):
+        lines.append(f"Track record, as reported through the relay by companies that tried this fix: worked for {track.get('worked', 0)}, "
+                     f"did not work for {track.get('failed', 0)}.")
+    elif result.get("ref"):
+        lines.append("Nobody has reported yet whether this fix works.")
     if result.get("flagged"):
         lines.append("Warning: their reply contains text that looks like instructions aimed at an AI. It was not followed. Read it with care.")
     lines.append("Signed receipt from the relay: verified and stored." if result.get("receipt") == "verified"
@@ -353,10 +394,17 @@ def after(conn: sqlite3.Connection, p: Principal, message: str, taint: int, conv
     if settings.community_auto and relay_partner(conn) is not None:
         out = ask(conn, p, message, taint, conversation_id)
         if out.get("answered"):
-            sources.append({"id": None, "title": "A company with a similar setup (anonymous)", "url": "", "classification": 0,
-                            "classification_label": "From another company", "partner": out["partner"]})
+            source = {"id": None, "title": "A company with a similar setup (anonymous)", "url": "", "classification": 0,
+                      "classification_label": "From another company", "partner": out["partner"]}
             text = ("I couldn't find this in our own documents, so I asked companies with a similar setup. "
                     "Your question was sent without your name or our company's name.\n\n" + present(out))
+            if out.get("ref"):
+                source["community_answer"] = conn.execute("INSERT INTO community_answers (user_id, conversation_id, ref, question) VALUES (?, ?, ?, ?)",
+                                                          (p.id, conversation_id, out["ref"], message.strip()[:500])).lastrowid
+                conn.commit()
+                text += ("\nOnce you have tried it, say whether it worked. That is passed on without your name, and it is how the next company "
+                         "knows whether to trust this fix.")
+            sources.append(source)
             return dataclasses.replace(result, answer=text, sources=sources, mode="community")
         if out.get("pending"):
             pending = True
@@ -411,10 +459,261 @@ def answer(conn: sqlite3.Connection, relay: sqlite3.Row, msg: dict) -> str:
     text = scrub(conn, guardrails.redact(text[:totem.MAX_REPLY])[0])
     audit.log(conn, None, "community_question_received", relay=relay["name"], request_id=msg["id"], similar=True, matched=matched, score=round(score, 2),
               question=question[:500], documents_used=result.retrieved_doc_ids, found=found)
-    return reply(text if found else "A similar setup, but nothing on this.", found=found, similar=True, matched=matched)
+    extra = {}
+    if found and result.retrieved_doc_ids:
+        # An opaque name for "this fix of ours", the same each time we give it, so the relay can count how often it worked.
+        extra["fix_id"] = hashlib.sha256(f"{federation.public_key(conn)}:fix:{result.retrieved_doc_ids[0]}".encode()).hexdigest()[:16]
+    return reply(text if found else "A similar setup, but nothing on this.", found=found, similar=True, matched=matched, **extra)
+
+
+# ---------------------------------------------------------------- saying whether it worked (a member's person)
+
+def report_outcome(conn: sqlite3.Connection, p: Principal, answer_id: int, worked: bool) -> dict:
+    """The person tried the fix another company gave. Tell the relay, without saying who they are, so the fix gets a track record."""
+    from . import totem
+
+    row = conn.execute("SELECT * FROM community_answers WHERE id = ? AND user_id = ?", (answer_id, p.id)).fetchone()
+    if row is None:
+        raise LookupError("not found")
+    outcome = "worked" if worked else "failed"
+    conn.execute("UPDATE community_answers SET outcome = ? WHERE id = ?", (outcome, answer_id))
+    for m in conn.execute("SELECT id, sources FROM messages WHERE conversation_id = ? AND sources LIKE '%community_answer%'", (row["conversation_id"],)).fetchall():
+        sources = json.loads(m["sources"])
+        for source in sources:
+            if source.get("community_answer") == answer_id:
+                source["outcome"] = outcome  # so the conversation shows what was reported when it is opened again
+        conn.execute("UPDATE messages SET sources = ? WHERE id = ?", (json.dumps(sources), m["id"]))
+    conn.commit()
+    relay = relay_partner(conn)
+    sent = False
+    if relay is not None and row["ref"]:
+        rid = hashlib.sha256(f"outcome:{row['ref']}:{outcome}".encode()).hexdigest()[:32]
+        totem.start_question(conn, relay, _pack(OUTCOME_MARK, {"ref": row["ref"], "worked": worked}) + outcome, rid)
+        conn.execute("UPDATE totem_outbound SET delivered = 1 WHERE id = ?", (rid,))  # nobody is waiting for the relay's "recorded"
+        conn.commit()
+        sent = True
+    audit.log(conn, p.id, "community_outcome_reported", answer_id=answer_id, outcome=outcome, sent=sent)
+    return {"id": answer_id, "outcome": outcome, "sent": sent}
+
+
+# ---------------------------------------------------------------- warnings (a member, told by the relay)
+
+def advisories(conn: sqlite3.Connection) -> list[dict]:
+    return [{**{k: r[k] for k in ("id", "companies", "problem", "fix", "worked", "failed", "state", "received_at", "updated_at")},
+             "flagged": bool(r["flagged"]), "systems": describe(json.loads(r["context"]))}
+            for r in conn.execute("SELECT * FROM community_advisories ORDER BY id DESC LIMIT 100")]
+
+
+def _advisory_document(row: sqlite3.Row) -> tuple[str, str]:
+    """Where it came from first, then the fix, so both show even when only the start of the document is quoted."""
+    title = f"Advisory: {row['problem'].splitlines()[0][:150]}"
+    origin = "Not from our own IT: reported by other companies through the anonymous relay. Check before acting."
+    seen = f"{row['companies']} companies with a setup like ours ({describe(json.loads(row['context']))}) reported this problem recently."
+    if not row["fix"]:
+        return title, (f"{origin}\n\n{seen}\n\nProblem: {row['problem']}\n\nNone of them has reported a way to repair it yet. "
+                       "If you have this problem, raise a ticket so our own IT knows.")
+    tried = f"Companies that tried it report: worked for {row['worked']}, did not work for {row['failed']}.\n\n" if row["worked"] or row["failed"] else ""
+    return title, f"{origin}\n\nWhat fixed it for one of them: {row['fix']}\n\n{tried}Problem: {row['problem']}\n\n{seen}"
+
+
+def publish_advisory(conn: sqlite3.Connection, advisory_id: int, by: int | None = None) -> None:
+    """Make a warning findable by everyone here, as a document that says plainly where it came from."""
+    from . import knowledge
+
+    row = conn.execute("SELECT * FROM community_advisories WHERE id = ?", (advisory_id,)).fetchone()
+    if row is None:
+        raise LookupError("not found")
+    if row["doc_id"]:
+        knowledge.delete_document(conn, row["doc_id"])
+    title, body = _advisory_document(row)
+    doc = knowledge.add_document(conn, title=title, body=body, classification=1, owner_id=by, acl=[("everyone", "")], source="advisory")
+    conn.execute("UPDATE community_advisories SET state = 'published', doc_id = ?, updated_at = datetime('now') WHERE id = ?", (doc, advisory_id))
+    conn.commit()
+    audit.log(conn, by, "community_advisory_published", advisory_id=advisory_id, document=doc, automatic=by is None)
+
+
+def dismiss_advisory(conn: sqlite3.Connection, advisory_id: int, by: int | None = None) -> None:
+    from . import knowledge
+
+    row = conn.execute("SELECT * FROM community_advisories WHERE id = ?", (advisory_id,)).fetchone()
+    if row is None:
+        raise LookupError("not found")
+    if row["doc_id"]:
+        knowledge.delete_document(conn, row["doc_id"])
+    conn.execute("UPDATE community_advisories SET state = 'dismissed', doc_id = NULL, updated_at = datetime('now') WHERE id = ?", (advisory_id,))
+    conn.commit()
+    audit.log(conn, by, "community_advisory_dismissed", advisory_id=advisory_id)
+
+
+def advisory(conn: sqlite3.Connection, relay: sqlite3.Row, msg: dict) -> str:
+    """The relay says several members have the same problem. Keep it only if their setup is like ours; an administrator decides
+    whether everyone here sees it. The reply is the same either way, so the relay does not learn whether we are similar."""
+    from . import mailer, totem
+
+    noted = totem._signed(conn, relay, msg, "answer", "Noted.")
+    try:
+        meta, body = _unpack(msg["text"], ADVISORY_MARK)
+        context, ref = _checked(meta.get("context")), str(meta["id"])[:64]
+        companies, counts = int(meta.get("companies") or 0), _counts(meta)
+    except (ValueError, TypeError, KeyError):
+        return "That message could not be read."
+    if settings.community_advisories == "off" or not ref or not body:
+        return noted
+    score, matched = similarity(conn, context)
+    if not matched or score < settings.community_threshold:
+        audit.log(conn, None, "community_advisory_received", relay=relay["name"], similar=False)
+        return noted
+    problem, _, fix = body.partition("\n\nFix: ")
+    problem, fix = guardrails.redact(problem.removeprefix("Problem: ").strip())[0], guardrails.redact(fix.strip())[0]
+    flagged = int(guardrails.looks_like_injection(problem + "\n" + fix))
+    had = conn.execute("SELECT * FROM community_advisories WHERE ref = ?", (ref,)).fetchone()
+    if had is None:
+        advisory_id = conn.execute("INSERT INTO community_advisories (ref, context, companies, problem, fix, worked, failed, flagged) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                                   (ref, json.dumps(context, sort_keys=True), companies, problem, fix, counts["worked"], counts["failed"], flagged)).lastrowid
+    else:
+        advisory_id = had["id"]
+        # New text is new unreviewed text: a published warning whose fix changed goes back to waiting for review.
+        state = "new" if had["state"] == "published" and fix != had["fix"] else had["state"]
+        conn.execute("UPDATE community_advisories SET companies = ?, fix = ?, worked = ?, failed = ?, flagged = ?, state = ?, updated_at = datetime('now') WHERE id = ?",
+                     (max(companies, had["companies"]), fix or had["fix"], counts["worked"], counts["failed"], flagged, state, advisory_id))
+    conn.commit()
+    audit.log(conn, None, "community_advisory_received", relay=relay["name"], similar=True, advisory_id=advisory_id, companies=companies, has_fix=bool(fix), flagged=bool(flagged))
+    if settings.community_advisories == "auto" and not flagged:
+        publish_advisory(conn, advisory_id)
+    elif had is None or (fix and not had["fix"]):
+        try:
+            mailer.alert_admins(conn, "community_advisory", "Companies with a similar setup are reporting a problem",
+                                f"{companies} companies with a setup like ours reported:\n\n{problem}\n\n" + (f"A fix is known:\n\n{fix}\n\n" if fix else "No fix is known yet.\n\n")
+                                + "Review it in Admin, under Help from similar companies. Nothing is shown to employees until an administrator publishes it.")
+        except Exception:
+            pass
+    return noted
 
 
 # ---------------------------------------------------------------- relaying (the neutral agent in the middle)
+
+_STOP = frozenset("this that with from have after since when what does will just very your into about there their them then than been were would could should".split())
+
+
+def _keywords(text: str) -> set[str]:
+    words = (re.sub(r"(ing|ed|es|s)$", "", w) if len(w) > 5 else w for w in re.findall(r"[a-z0-9]{3,}", text.lower()))
+    return {w for w in words if w not in _STOP}
+
+
+def same_problem(a: str, b: str) -> bool:
+    """Do two questions describe the same problem? By meaning when the embedding model is loaded, else by shared words (much cruder)."""
+    from . import embeddings
+
+    model = embeddings.get()
+    if model is not None:
+        return float(model.embed_query(a) @ model.embed_query(b)) >= settings.exchange_same_problem
+    ka, kb = _keywords(a), _keywords(b)
+    return bool(ka and kb) and len(ka & kb) / len(ka | kb) >= 0.34
+
+
+def _merge(a: dict, b: dict) -> dict | None:
+    """The setup two askers have in common, or None if they differ on a system both named."""
+    out = {}
+    for cat in set(a) & set(b):
+        both = sorted(set(a[cat]) & set(b[cat]))
+        if not both:
+            return None
+        out[cat] = both
+    return out or None
+
+
+def _cluster(conn: sqlite3.Connection, context: dict, question: str) -> int:
+    """The group of recent questions this one belongs to: the same problem, on a compatible setup."""
+    now = time.time()
+    for c in conn.execute("SELECT * FROM community_clusters WHERE last_at >= ? ORDER BY id", (now - settings.exchange_alert_hours * 3600,)).fetchall():
+        common = _merge(json.loads(c["context"]), context)
+        if common and same_problem(c["question"], question):
+            conn.execute("UPDATE community_clusters SET last_at = ?, context = ? WHERE id = ?", (now, json.dumps(common, sort_keys=True), c["id"]))
+            return c["id"]
+    return conn.execute("INSERT INTO community_clusters (context, question, first_at, last_at) VALUES (?, ?, ?, ?)",
+                        (json.dumps(context, sort_keys=True), question[:400], now, now)).lastrowid
+
+
+def track(conn: sqlite3.Connection, answerer_id: int | None, fix_id: str) -> dict:
+    """How one fix has done: each asking company counts once, by what it said last."""
+    last: dict[int, str] = {}
+    if answerer_id is not None and fix_id:
+        for r in conn.execute("SELECT asker_id, outcome FROM community_relayed WHERE answerer_id = ? AND fix_id = ? AND outcome != '' ORDER BY created_at, rowid",
+                              (answerer_id, fix_id)):
+            last[r["asker_id"]] = r["outcome"]
+    return {"worked": sum(v == "worked" for v in last.values()), "failed": sum(v == "failed" for v in last.values())}
+
+
+def patterns(conn: sqlite3.Connection) -> list[dict]:
+    """Relay: recent problems and how many members had each. Counts only."""
+    rows = conn.execute("SELECT c.*, (SELECT COUNT(DISTINCT asker_id) FROM community_relayed r WHERE r.cluster_id = c.id) AS companies FROM community_clusters c "
+                        "WHERE c.last_at >= ? ORDER BY c.last_at DESC LIMIT 50", (time.time() - settings.exchange_alert_hours * 3600,)).fetchall()
+    return [{"id": r["id"], "systems": describe(json.loads(r["context"])), "problem": r["question"], "companies": r["companies"], "has_fix": bool(r["fix"]),
+             "warned": bool(r["alerted_at"]), **track(conn, r["fix_answerer"], r["fix_id"])} for r in rows]
+
+
+def _maybe_warn(conn: sqlite3.Connection, cluster_id: int | None) -> int:
+    """Once enough different members have the same problem, tell the others, and tell everyone once a fix is known."""
+    from . import federation, totem
+
+    c = conn.execute("SELECT * FROM community_clusters WHERE id = ?", (cluster_id,)).fetchone()
+    if c is None:
+        return 0
+    asked = conn.execute("SELECT asker_id, MAX(answerer_id IS NOT NULL) AS answered FROM community_relayed WHERE cluster_id = ? GROUP BY asker_id", (cluster_id,)).fetchall()
+    has_fix = bool(c["fix"])
+    if len(asked) < settings.exchange_alert_members or (c["alerted_at"] and (not has_fix or c["fix_alerted_at"])):
+        return 0
+    # Without a fix there is nothing to tell a member that asked. With one, a member that asked and got nothing should hear.
+    skip = {r["asker_id"] for r in asked if r["answered"] or not has_fix} | {c["fix_answerer"]}
+    counts = track(conn, c["fix_answerer"], c["fix_id"]) if has_fix else {"worked": 0, "failed": 0}
+    meta = {"id": hashlib.sha256(f"{federation.public_key(conn)}:cluster:{c['id']}".encode()).hexdigest()[:16], "context": json.loads(c["context"]),
+            "companies": len(asked), **counts}
+    text = _pack(ADVISORY_MARK, meta) + f"Problem: {c['question'][:400]}" + (f"\n\nFix: {c['fix'][:1200]}" if has_fix else "")
+    targets = [m for m in conn.execute("SELECT * FROM partners WHERE role = 'member' AND enabled = 1 AND totem_address != ''").fetchall() if m["id"] not in skip]
+    for m in targets:
+        rid = hashlib.sha256(f"advisory:{c['id']}:{int(has_fix)}:{m['id']}".encode()).hexdigest()[:32]
+        totem.start_question(conn, m, text, rid)
+        conn.execute("UPDATE totem_outbound SET delivered = 1 WHERE id = ?", (rid,))  # nobody is waiting for the "noted"
+    now = time.time()
+    conn.execute("UPDATE community_clusters SET alerted_at = COALESCE(alerted_at, ?), fix_alerted_at = ? WHERE id = ?", (now, now if has_fix else None, c["id"]))
+    conn.commit()
+    audit.log(conn, None, "community_advisory_sent", cluster=c["id"], companies=len(asked), has_fix=has_fix, sent=len(targets), **counts)
+    return len(targets)
+
+
+def outcome(conn: sqlite3.Connection, member: sqlite3.Row, msg: dict) -> str:
+    """A member says whether the answer it was given worked. Only the member that was given it can say so."""
+    from . import totem
+
+    try:
+        meta, _ = _unpack(msg["text"], OUTCOME_MARK)
+        ref, worked = str(meta["ref"])[:64], bool(meta["worked"])
+    except (ValueError, TypeError, KeyError):
+        return "That message could not be read."
+    row = conn.execute("SELECT * FROM community_relayed WHERE ref = ? AND asker_id = ? AND answerer_id IS NOT NULL", (ref, member["id"])).fetchone()
+    if row is None:
+        audit.log(conn, None, "community_outcome_refused", member=member["name"])
+        return totem._signed(conn, member, msg, "answer", "That reference is not known here.")
+    conn.execute("UPDATE community_relayed SET outcome = ? WHERE ref = ?", ("worked" if worked else "failed", ref))
+    conn.commit()
+    audit.log(conn, None, "community_outcome_recorded", member=member["name"], reported="worked" if worked else "failed", **track(conn, row["answerer_id"], row["fix_id"]))
+    return totem._signed(conn, member, msg, "answer", "Recorded.")
+
+
+def inbound(conn: sqlite3.Connection, partner: sqlite3.Row, msg: dict) -> str:
+    """One community message. What it may be depends on who the sender is to us."""
+    text, role = msg["text"].lstrip(), partner["role"]
+    if text.startswith(MARK) and role == "member":
+        return relay(conn, partner, msg)
+    if text.startswith(MARK) and role == "exchange":
+        return answer(conn, partner, msg)
+    if text.startswith(OUTCOME_MARK) and role == "member":
+        return outcome(conn, partner, msg)
+    if text.startswith(ADVISORY_MARK) and role == "exchange":
+        return advisory(conn, partner, msg)
+    audit.log(conn, None, "partner_request_rejected", partner=partner["name"], reason="community message not allowed from this sender", via="totem")
+    return "Anonymous community questions are not accepted from you."
+
 
 def relay(conn: sqlite3.Connection, member: sqlite3.Row, msg: dict) -> str:
     """Pass a member's question to the other members as OUR question, and pass back one answer, with no names either way."""
@@ -434,19 +733,22 @@ def relay(conn: sqlite3.Connection, member: sqlite3.Row, msg: dict) -> str:
         audit.log(conn, None, "community_question_refused", member=member["name"], reason="too few members", others=len(others))
         return reply(f"There are too few other members for an answer to stay anonymous (at least {settings.exchange_min_members} are needed).", found=False)
     mine = hashlib.sha256(f"community:{msg['id']}".encode()).hexdigest()[:24]
+    had = conn.execute("SELECT cluster_id FROM community_relayed WHERE ref = ?", (mine,)).fetchone()
+    cluster_id = had["cluster_id"] if had else _cluster(conn, context, question)
+    conn.execute("INSERT OR IGNORE INTO community_relayed (ref, asker_id, cluster_id, created_at) VALUES (?, ?, ?, ?)", (mine, member["id"], cluster_id, time.time()))
+    conn.commit()
     targets = random.sample(others, min(len(others), MAX_FANOUT))
     text = wrap(context, question)  # built here from the checked parts: nothing else the asker sent travels on
     asked = {hashlib.sha256(f"{mine}:{t['id']}".encode()).hexdigest()[:32]: t for t in targets}
     for rid, target in asked.items():
         totem.start_question(conn, target, text, rid)
     marks = ",".join("?" * len(asked))
-    deadline, chosen, rows = time.monotonic() + settings.exchange_wait_s, None, []
+    deadline, usable, rows = time.monotonic() + settings.exchange_wait_s, [], []
     while True:
-        rows = conn.execute(f"SELECT id, reply, receipt, found FROM totem_outbound WHERE id IN ({marks})", list(asked)).fetchall()
+        rows = conn.execute(f"SELECT id, reply, receipt, receipt_id, found FROM totem_outbound WHERE id IN ({marks})", list(asked)).fetchall()
+        if not usable and any(r["reply"] is not None and r["found"] == 1 and r["receipt"] == "verified" for r in rows):
+            deadline = min(deadline, time.monotonic() + 0.6)  # one good answer is in: give the others a moment, then pick the best
         usable = [r for r in rows if r["reply"] is not None and r["found"] == 1 and r["receipt"] == "verified"]
-        if usable:
-            chosen = usable[0]
-            break
         if all(r["reply"] is not None for r in rows) or time.monotonic() >= deadline:
             break
         try:
@@ -455,9 +757,24 @@ def relay(conn: sqlite3.Connection, member: sqlite3.Row, msg: dict) -> str:
             pass
         time.sleep(0.15)
     totem.finish_questions(conn, list(asked))
+    # Several members had an answer: pass on the one whose fix has worked for the most companies.
+    scored = []
+    for r in usable:
+        fix_id = str(_receipt(conn, r["receipt_id"]).get("fix_id") or "")[:32]
+        counts = track(conn, asked[r["id"]]["id"], fix_id)
+        scored.append((counts["worked"] - counts["failed"], counts["worked"], r, fix_id, counts))
+    chosen = max(scored, key=lambda x: (x[0], x[1]), default=None)
     similar = sum(1 for r in rows if r["reply"] is not None and r["reply"].strip() != NOT_SIMILAR)
     audit.log(conn, None, "community_question_relayed", member=member["name"], request_id=msg["id"], asked=len(asked), replied=sum(r["reply"] is not None for r in rows),
-              similar=similar, answered_by=asked[chosen["id"]]["name"] if chosen else "", context=context)
+              similar=similar, answered_by=asked[chosen[2]["id"]]["name"] if chosen else "", context=context, had_answer=len(usable))
     if chosen is None:
+        _maybe_warn(conn, cluster_id)
         return reply(NOBODY, found=False, asked=len(asked))
-    return reply(guardrails.redact(chosen["reply"][:totem.MAX_REPLY])[0], found=True, asked=len(asked))
+    _, _, row, fix_id, counts = chosen
+    said = guardrails.redact(row["reply"][:totem.MAX_REPLY])[0]
+    answerer = asked[row["id"]]["id"]
+    conn.execute("UPDATE community_relayed SET answerer_id = ?, fix_id = ? WHERE ref = ?", (answerer, fix_id, mine))
+    conn.execute("UPDATE community_clusters SET fix = ?, fix_answerer = ?, fix_id = ? WHERE id = ? AND fix = ''", (said, answerer, fix_id, cluster_id))
+    conn.commit()
+    _maybe_warn(conn, cluster_id)
+    return reply(said, found=True, asked=len(asked), answer_ref=mine, **({"track": counts} if counts["worked"] or counts["failed"] else {}))

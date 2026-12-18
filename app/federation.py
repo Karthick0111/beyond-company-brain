@@ -432,7 +432,7 @@ def ask(conn: sqlite3.Connection, p: Principal, partner_name: str, question: str
                          "seconds": round(time.monotonic() - started, 3)})
         answer, _ = guardrails.redact(out["answer"][:MAX_ANSWER_CHARS])
         return done({"ok": True, "answer": answer, "sources": [], "found": out.get("found") is not False, "flagged": guardrails.looks_like_injection(answer),
-                     "attempts": out["attempts"], "request_id": rid, "via": "totem", "receipt": out.get("receipt", "none"), "seconds": round(time.monotonic() - started, 3)})
+                     "attempts": out["attempts"], "request_id": rid, "via": "totem", "receipt": out.get("receipt", "none"), "receipt_id": out.get("receipt_id", ""), "seconds": round(time.monotonic() - started, 3)})
     with httpx.Client(transport=transport, timeout=ATTEMPT_TIMEOUT_S) as http:
         while attempts < ATTEMPTS and time.monotonic() < deadline:
             if attempts:
