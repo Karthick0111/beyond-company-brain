@@ -142,8 +142,25 @@ BOREALIS = {
 }
 
 
+# A third demo company: Cirrus Metals supplies raw material to Borealis. It has no relationship with Acme.
+CIRRUS = {
+    "roles": [("employee", 1, "General staff"), ("it_admin", 1, "Runs this system"), ("executive", 3, "Leadership")],
+    "teams": ["sales", "operations"],
+    "users": [
+        ("tariq@cirrus.test", "Tariq Aziz (Sales)", "employee", 0, ["sales"]),
+        ("admin@cirrus.test", "Una Holm (IT Admin)", "it_admin", 1, []),
+        ("vera@cirrus.test", "Vera Stahl (CEO, also an administrator)", "executive", 1, ["operations"]),
+    ],
+    "docs": [
+        ("Smelter Outage Report", 2, [("team", "operations")],
+         "Confidential: the Narvik smelter outage was caused by a furnace lining failure. Insurance claim is 2.3 million dollars."),
+    ],
+}
+DATASETS = {"borealis": BOREALIS, "cirrus": CIRRUS}
+
+
 def seed(conn: sqlite3.Connection, password: str, company: str = "acme") -> bool:
-    roles, teams, users, docs = (BOREALIS[k] for k in ("roles", "teams", "users", "docs")) if company == "borealis" else (ROLES, TEAMS, USERS, DOCS)
+    roles, teams, users, docs = (DATASETS[company][k] for k in ("roles", "teams", "users", "docs")) if company in DATASETS else (ROLES, TEAMS, USERS, DOCS)
     return _seed(conn, password, roles, teams, users, docs)
 
 

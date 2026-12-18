@@ -36,7 +36,7 @@ class Settings:
     retention_days: int  # 0 = keep conversations forever
     # Demo data
     seed_demo: bool
-    demo_company: str  # which demo dataset CB_SEED_DEMO loads: "acme" | "borealis"
+    demo_company: str  # which demo dataset CB_SEED_DEMO loads: "acme" | "borealis" | "cirrus"
     actions_jira_projects: tuple[str, ...]
     actions_jira_issue_type: str
     actions_github_repos: tuple[str, ...]

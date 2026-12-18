@@ -17,6 +17,15 @@ decide what a connected agent may LEARN or CAUSE; Totem's own docs put that on t
   * Loops stop: nothing is answered at hop count 8 or more, after 10 replies in one
     conversation, or beyond a per-partner rate limit that is kept in the database (so it
     holds across several processes). A reply to one of OUR questions is never answered.
+  * Forwarding is opt-in at every hop. If this company has nothing on a partner's question it
+    may pass it to another partner, but only where an administrator said "questions from A may
+    go to C". The company receiving a forwarded question decides separately whether to answer
+    forwarded questions from the sender at all, and up to which classification: what it
+    shared with its partner is not automatically for its partner's partners. A forwarded
+    question names the path it has taken; a company that is already on the path, a path that
+    is too long, and a question already seen are all refused, so it cannot go round in a ring.
+    The answer comes back attributed to the company that gave it and passed on unchanged, and
+    only if that company signed a receipt for it that checks out.
   * Outbound questions go through the same checks as any partner question (sensitivity of
     the conversation, redaction, circuit breaker) and come back attributed and untrusted.
 
@@ -31,11 +40,15 @@ CB_TOTEM_REQUEST_ACTION (e.g. "jira:ops": where an approved partner request is f
 from __future__ import annotations
 
 import base64
+import dataclasses
+import hashlib
+import json
 import logging
 import re
 import sqlite3
 import threading
 import time
+import uuid
 
 import httpx
 
@@ -49,6 +62,8 @@ MAX_REPLY = 8000
 MAX_HOPS = 8                 # Totem's documented loop cap
 MAX_REPLIES_PER_CONVERSATION = 10
 MAX_SEND_ATTEMPTS = 5
+MAX_PATH = 3                 # companies a question may pass through, the first asker included
+FORWARD_MARK = "[forwarded-question v1] "
 NOT_SET_UP = "This assistant has not been set up to share anything with you. Ask your contact at the company to arrange it."
 NO_REQUESTS = "Requests are not accepted from you here. You can still ask questions."
 client = None                # tests replace this with a client bound to the stand-in
@@ -116,7 +131,8 @@ def parse(m: dict) -> dict:
 # ---------------------------------------------------------------- administration
 
 def add_peer(conn: sqlite3.Connection, name: str, address: str, max_classification: int = 1, outbound_max_taint: int = 1,
-             contact_email: str = "", public_key: str = "") -> int:
+             contact_email: str = "", public_key: str = "", onward_max_classification: int = -1,
+             forward_to: list[str] | None = None) -> int:
     """Say which partner company a Totem address is, and what that partner may receive."""
     name, address = name.strip().lower(), address.strip()
     contact = None
@@ -138,14 +154,26 @@ def add_peer(conn: sqlite3.Connection, name: str, address: str, max_classificati
     conn.execute("INSERT OR IGNORE INTO teams (name) VALUES (?)", (f"partner:{name}",))
     team_id = conn.execute("SELECT id FROM teams WHERE name = ?", (f"partner:{name}",)).fetchone()["id"]
     conn.execute(
-        "INSERT INTO partners (name, base_url, public_key, team_id, max_classification, outbound_max_taint, totem_address, contact_user_id) "
-        "VALUES (?, '', ?, ?, ?, ?, ?, ?) ON CONFLICT (name) DO UPDATE SET totem_address = excluded.totem_address, "
+        "INSERT INTO partners (name, base_url, public_key, team_id, max_classification, outbound_max_taint, totem_address, contact_user_id, "
+        "onward_max_classification) VALUES (?, '', ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (name) DO UPDATE SET totem_address = excluded.totem_address, "
         "contact_user_id = excluded.contact_user_id, max_classification = excluded.max_classification, "
-        "outbound_max_taint = excluded.outbound_max_taint, enabled = 1, "
+        "outbound_max_taint = excluded.outbound_max_taint, enabled = 1, onward_max_classification = excluded.onward_max_classification, "
         "public_key = CASE WHEN excluded.public_key != '' THEN excluded.public_key ELSE partners.public_key END",
-        (name, public_key, team_id, max(0, min(3, max_classification)), max(0, min(3, outbound_max_taint)), address, contact))
+        (name, public_key, team_id, max(0, min(3, max_classification)), max(0, min(3, outbound_max_taint)), address, contact,
+         max(-1, min(3, onward_max_classification))))
+    pid = conn.execute("SELECT id FROM partners WHERE name = ?", (name,)).fetchone()["id"]
+    if forward_to is not None:
+        targets = []
+        for other in dict.fromkeys(x.strip().lower() for x in forward_to if x.strip()):
+            row = conn.execute("SELECT id FROM partners WHERE name = ? AND totem_address != ''", (other,)).fetchone()
+            if row is None or row["id"] == pid:
+                conn.rollback()
+                raise ValueError(f"cannot forward to {other}: list that company here first")
+            targets.append(row["id"])
+        conn.execute("DELETE FROM partner_forwards WHERE from_partner_id = ?", (pid,))
+        conn.executemany("INSERT INTO partner_forwards (from_partner_id, to_partner_id) VALUES (?, ?)", [(pid, t) for t in targets])
     conn.commit()
-    return conn.execute("SELECT id FROM partners WHERE name = ?", (name,)).fetchone()["id"]
+    return pid
 
 
 def status(conn: sqlite3.Connection) -> dict:
@@ -159,6 +187,10 @@ def status(conn: sqlite3.Connection) -> dict:
     kind = settings.totem_request_action.partition(":")[0]
     out["requests_possible"] = bool(kind) and kind in actions.enabled()
     out["peers"] = [{"name": r["name"], "address": r["totem_address"], "enabled": bool(r["enabled"]), "share_with_team": f"partner:{r['name']}",
+                     "onward_max_classification": r["onward_max_classification"],
+                     "onward_label": "Refused" if r["onward_max_classification"] < 0 else "Up to " + label(r["onward_max_classification"]),
+                     "forward_to": [x["name"] for x in conn.execute("SELECT p.name FROM partner_forwards f JOIN partners p ON p.id = f.to_partner_id "
+                                                                    "WHERE f.from_partner_id = ? ORDER BY p.name", (r["id"],))],
                      "has_receipt_key": bool(r["public_key"]), "receipts": receipts.counts(conn, r["id"]),
                      "max_classification": r["max_classification"], "max_classification_label": label(r["max_classification"]),
                      "shared_documents": conn.execute("SELECT COUNT(*) AS n FROM document_acl WHERE kind = 'team' AND ref = ?", (str(r["team_id"]),)).fetchone()["n"],
@@ -223,10 +255,63 @@ def _request(conn: sqlite3.Connection, partner: sqlite3.Row, msg: dict, title: s
                    "nothing has been done yet. You will be told the outcome here.", reference=f"R{proposal['id']}")
 
 
-def _signed(conn: sqlite3.Connection, partner: sqlite3.Row, msg: dict, kind: str, text: str, reference: str = "") -> str:
+def _signed(conn: sqlite3.Connection, partner: sqlite3.Row, msg: dict, kind: str, text: str, reference: str = "", extra: dict | None = None) -> str:
     """The reply with a signed receipt attached: what was asked (as it arrived) and what was said, by hash."""
-    token = receipts.issue(conn, partner, kind, msg["id"], question_sha256=receipts.digest(msg["text"]), answer=text, reference=reference)
+    token = receipts.issue(conn, partner, kind, msg["id"], question_sha256=receipts.digest(msg["text"]), answer=text, reference=reference, extra=extra)
     return text + receipts.TRAILER + token
+
+
+def _key_of(partner: sqlite3.Row) -> str:
+    """How a partner is named on a forwarding path: its receipt key, or its address if we hold no key."""
+    return partner["public_key"] or "address:" + partner["totem_address"]
+
+
+def _wrap(origin: str, path: list[str], question: str) -> str:
+    meta = base64.urlsafe_b64encode(json.dumps({"origin": origin, "path": path}, separators=(",", ":")).encode()).decode()
+    return FORWARD_MARK + meta + "\n" + question
+
+
+def _unwrap(text: str) -> tuple[dict | None, str]:
+    """Split a forwarded question into (where it has been, the question). Raises ValueError if the header is unreadable."""
+    if not text.startswith(FORWARD_MARK):
+        return None, text
+    head, _, question = text[len(FORWARD_MARK):].partition("\n")
+    meta = json.loads(base64.urlsafe_b64decode(head.strip().encode()))
+    if (not isinstance(meta, dict) or not isinstance(meta.get("origin"), str) or not (8 <= len(meta["origin"]) <= 64)
+            or not isinstance(meta.get("path"), list) or not meta["path"] or not all(isinstance(k, str) and len(k) <= 300 for k in meta["path"])):
+        raise ValueError("bad forwarding header")
+    return meta, question.strip()
+
+
+def _forward(conn: sqlite3.Connection, partner: sqlite3.Row, msg: dict, question: str, meta: dict | None) -> tuple[str, dict] | None:
+    """We have nothing on this question. Pass it to a partner we are allowed to pass this asker's questions to."""
+    from . import federation
+
+    mine = federation.public_key(conn)
+    path = (meta["path"] if meta else [_key_of(partner)]) + [mine]
+    if len(path) >= MAX_PATH:
+        return None  # we would be the last company allowed on the path; it stops here
+    origin = meta["origin"] if meta else hashlib.sha256(f"{mine}:{msg['id']}".encode()).hexdigest()[:32]
+    targets = conn.execute("SELECT p.* FROM partner_forwards f JOIN partners p ON p.id = f.to_partner_id "
+                           "WHERE f.from_partner_id = ? AND p.enabled = 1 AND p.totem_address != '' ORDER BY p.name", (partner["id"],)).fetchall()
+    deadline = time.monotonic() + settings.federation_timeout_s * 0.6  # the asker is waiting on us; leave time to pass the answer back
+    for target in targets:
+        if target["id"] == partner["id"] or _key_of(target) in path or federation._breaker_open(target["id"]):
+            continue  # never back to the asker, never to a company the question has already been through
+        out = exchange(conn, target, _wrap(origin, path, question), str(uuid.uuid4()), deadline, nested=True)
+        federation._breaker_record(target["id"], out["ok"])
+        # Passed on only if they say they found something AND signed for it: we will be answerable for relaying it.
+        usable = out["ok"] and out.get("found") is True and out.get("receipt") == "verified"
+        audit.log(conn, None, "partner_question_forwarded", from_partner=partner["name"], to_partner=target["name"], origin=origin,
+                  ok=out["ok"], used=usable, receipt=out.get("receipt", ""), error=out.get("error", ""))
+        if not usable:
+            continue
+        answer, _ = guardrails.redact(out["answer"][:MAX_REPLY - 600])
+        text = (f"{settings.company_name} had nothing on this, so your question was passed to {target['name']}, a partner of ours. "
+                "Their answer, unchanged:\n\n" + "\n".join("> " + line for line in answer.splitlines()) +
+                f"\n\nThis is {target['name']}'s statement, not {settings.company_name}'s.")
+        return text, {"found": True, "origin": origin, "path": path[:-1], "via": out.get("receipt_id", ""), "via_key": _key_of(target)}
+    return None
 
 
 def _answer(conn: sqlite3.Connection, msg: dict) -> str | None:
@@ -251,19 +336,48 @@ def _answer(conn: sqlite3.Connection, msg: dict) -> str | None:
         return "Too many messages. Try again in a minute."
     if not msg["text"].strip() or len(msg["text"]) > MAX_TEXT:
         return "That message is empty or too long to handle."
-    text, _ = guardrails.redact(msg["text"].strip())
+    try:
+        meta, text = _unwrap(msg["text"].strip())
+    except (ValueError, TypeError):
+        return "That forwarded question could not be read."
+    text, _ = guardrails.redact(text)
+    principal = federation.partner_principal(conn, partner)
+    if meta:
+        # The sender is asking for someone else. What we shared with the sender is not automatically for its partners.
+        def refuse(reason: str, say: str) -> str:
+            audit.log(conn, None, "partner_request_rejected", partner=partner["name"], reason=reason, via="totem", origin=meta["origin"])
+            return say
+
+        if partner["onward_max_classification"] < 0:
+            return refuse("forwarded questions not accepted", "Forwarded questions are not accepted from you. Ask on your own behalf.")
+        if (federation.public_key(conn) in meta["path"] or len(meta["path"]) > MAX_PATH - 1
+                or (partner["public_key"] and meta["path"][-1] != partner["public_key"])):
+            return refuse("forwarding loop or bad path", "That forwarded question was refused: it has been through too many companies, or through this one already.")
+        if conn.execute("SELECT 1 FROM totem_inbound WHERE origin = ? AND id != ?", (meta["origin"], msg["id"])).fetchone():
+            return refuse("forwarded question seen before", "That forwarded question was already received here by another route.")
+        conn.execute("UPDATE totem_inbound SET origin = ? WHERE id = ?", (meta["origin"], msg["id"]))
+        conn.commit()
+        if _REQUEST.match(text):
+            return refuse("forwarded request", "Requests cannot be forwarded. The company that wants this done has to ask directly.")
+        principal = dataclasses.replace(principal, clearance=min(principal.clearance, partner["onward_max_classification"]))
     asked = _REQUEST.match(text)
     if asked:
         return _request(conn, partner, msg, asked.group(1), asked.group(2) or "")
-    result = agent.run_turn(conn, federation.partner_principal(conn, partner), [], text)
+    result = agent.run_turn(conn, principal, [], text)
+    found = result.confident  # a weak 'closest passages' reply does not count as having the answer
     answer, _ = guardrails.redact(result.answer[:MAX_REPLY])
     titles = [s["title"] for s in result.sources]
     audit.log(conn, None, "partner_question_received", partner=partner["name"], request_id=msg["id"], via="totem", question=text[:500],
-              documents_used=result.retrieved_doc_ids, mode=result.mode)
-    return _signed(conn, partner, msg, "answer", answer + ("\n\nSources: " + "; ".join(titles) if titles else ""))
+              documents_used=result.retrieved_doc_ids, mode=result.mode, forwarded=bool(meta))
+    if not found:
+        passed_on = _forward(conn, partner, msg, text, meta)
+        if passed_on:
+            return _signed(conn, partner, msg, "answer", passed_on[0], extra=passed_on[1])
+    extra = {"found": found, **({"origin": meta["origin"], "path": meta["path"]} if meta else {})}
+    return _signed(conn, partner, msg, "answer", answer + ("\n\nSources: " + "; ".join(titles) if titles else ""), extra=extra)
 
 
-def _handle(conn: sqlite3.Connection, msg: dict) -> None:
+def _handle(conn: sqlite3.Connection, msg: dict, replies_only: bool = False) -> None:
     if not msg["id"] or not msg["sender"] or msg["sender"] == _me.get("address"):
         return
     # A message in a conversation WE started is the answer to our question (or a follow-up to it).
@@ -284,13 +398,15 @@ def _handle(conn: sqlite3.Connection, msg: dict) -> None:
             return
         text, token = receipts.split(msg["text"])
         first = ours["reply"] is None
-        status, ack = "none", None
+        status, ack, receipt = "none", None, None
         if token:
             # The first message is the answer to our question; later ones (a decision on a request) name no question.
-            status, ack = receipts.accept(conn, ours, token, exchange=ours["message_id"], answer=text,
+            status, ack, receipt = receipts.accept(conn, ours, token, exchange=ours["message_id"], answer=text,
                                           question_sha256=ours["question_sha256"] if first else None)
         if first:
-            conn.execute("UPDATE totem_outbound SET reply = ?, receipt = ? WHERE id = ?", (text[:MAX_REPLY], status, ours["out_id"]))
+            found = None if receipt is None or "found" not in receipt else int(bool(receipt["found"]))
+            conn.execute("UPDATE totem_outbound SET reply = ?, receipt = ?, receipt_id = ?, found = ? WHERE id = ?",
+                         (text[:MAX_REPLY], status, (receipt or {}).get("id", ""), found, ours["out_id"]))
             conn.commit()
         else:
             audit.log(conn, None, "totem_followup", sender=msg["sender"][:120], message_id=msg["id"], receipt=status,
@@ -303,6 +419,8 @@ def _handle(conn: sqlite3.Connection, msg: dict) -> None:
                 pass  # they keep an unacknowledged receipt; ours is stored either way
         _ack(msg["id"])
         return
+    if replies_only:
+        return  # we are in the middle of answering someone and only waiting for a reply; new questions wait their turn
     seen = conn.execute("SELECT state, reply, received_at < datetime('now', '-2 minutes') AS stale FROM totem_inbound WHERE id = ?", (msg["id"],)).fetchone()
     if seen is not None:
         if seen["state"] in ("done", "skipped"):
@@ -329,7 +447,7 @@ def _handle(conn: sqlite3.Connection, msg: dict) -> None:
     _deliver(conn, msg["id"], reply)
 
 
-def poll_once(conn: sqlite3.Connection) -> int:
+def poll_once(conn: sqlite3.Connection, replies_only: bool = False) -> int:
     """Read the inbox once and handle everything waiting. Returns how many messages were looked at."""
     with _lock:
         identity()
@@ -341,7 +459,7 @@ def poll_once(conn: sqlite3.Connection) -> int:
             for raw in page.get("data") or []:
                 seen += 1
                 try:
-                    _handle(conn, parse(raw))
+                    _handle(conn, parse(raw), replies_only)
                 except Exception:
                     log.exception("Could not handle a Totem message")
             cursor = page.get("nextCursor")
@@ -405,7 +523,7 @@ def action_decided(conn: sqlite3.Connection, action: dict) -> None:
 
 # ---------------------------------------------------------------- sending
 
-def exchange(conn: sqlite3.Connection, partner: sqlite3.Row, question: str, request_id: str, deadline: float) -> dict:
+def exchange(conn: sqlite3.Connection, partner: sqlite3.Row, question: str, request_id: str, deadline: float, nested: bool = False) -> dict:
     """Send one (already checked and redacted) question to a partner over Totem and wait for the reply."""
     if not enabled():
         return {"ok": False, "error": "Totem is not set up here", "attempts": 0}
@@ -436,13 +554,14 @@ def exchange(conn: sqlite3.Connection, partner: sqlite3.Row, question: str, requ
                  (request_id, partner["id"], str(sent.get("id") or ""), conversation, receipts.digest(question)))
     conn.commit()
     while time.monotonic() < deadline:
-        if _worker is None:  # no background reader in this process: look ourselves
+        if _worker is None or nested:  # no background reader, or we ARE the reader (forwarding mid-answer): look ourselves
             try:
-                poll_once(conn)
+                poll_once(conn, replies_only=nested)
             except (httpx.HTTPError, ValueError):
                 pass
-        got = conn.execute("SELECT reply, receipt FROM totem_outbound WHERE id = ?", (request_id,)).fetchone()
+        got = conn.execute("SELECT reply, receipt, receipt_id, found FROM totem_outbound WHERE id = ?", (request_id,)).fetchone()
         if got["reply"] is not None:
-            return {"ok": True, "answer": got["reply"], "attempts": attempts, "receipt": got["receipt"]}
+            return {"ok": True, "answer": got["reply"], "attempts": attempts, "receipt": got["receipt"], "receipt_id": got["receipt_id"],
+                    "found": None if got["found"] is None else bool(got["found"])}
         time.sleep(min(0.25, max(0.0, deadline - time.monotonic())))
     return {"ok": False, "error": "they did not reply in time", "attempts": attempts}

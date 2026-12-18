@@ -536,6 +536,34 @@ Limits: a receipt does not show an answer was true; its time is the issuer's own
 stolen key defeats it. Receipts are attached on the Totem path only, not on the direct
 partner connection. Tested between two instances over the stand-in network only.
 
+## Forwarding between companies
+
+If this company has nothing on a partner's question, it can pass the question to another of
+its partners and return the answer. Every hop has to opt in:
+
+- **The company in the middle** says whose unanswered questions may go to whom ("Pass their
+  unanswered questions to" in the Totem card). Nothing is forwarded without that. A question
+  it can answer itself is never forwarded; a weak "closest passages" match does not count as
+  an answer.
+- **The company at the end** decides separately whether to answer questions a partner
+  forwards for someone else, and up to which classification ("Forwarded questions"). The
+  default is to refuse. What it shared with its partner is not automatically for its
+  partner's partners.
+- **No rings.** A forwarded question carries the path it has taken (as receipt keys). It is
+  refused by a company already on the path, after three companies, if the path does not end
+  at the sender, or if the same question already arrived by another route. Requests to have
+  something done are never forwarded.
+- **Attributed and signed.** The answer is passed on unchanged and named as the source
+  company's statement, and only if the source signed a receipt that checks out. The receipt
+  the asker gets names the source's receipt, so the chain can be followed hop by hop.
+
+Limits: the path is declared by the forwarding company, so a company that hides that it is
+forwarding gets its own (direct) sharing limit; that is a breach of trust the receipts would
+later show, not something the receiver can detect. With the default 5 second inbox check and
+10 second wait, a two-hop answer can time out; the demo checks every 0.3 seconds. Try it:
+
+    uv run python -m twoco.three_demo
+
 ## Responsible AI
 
 | Risk | What the app does |

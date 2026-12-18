@@ -20,6 +20,11 @@ What that proves, and to whom
     that it hashes to the signed value; nothing confidential sits in the receipt log.
   * The network in between cannot alter a message unnoticed: the hashes would not match.
 
+Forwarding: when a company passes a partner's question on to its own partner, the receipt it
+gives the asker names ("via") the receipt it got from that partner, and both name the path the
+question took. Each link is signed by the company that made it, so the chain can be followed
+hop by hop: the asker holds the middle company's receipt, the middle company holds the source's.
+
 What it does not prove: that an answer was true, when something really happened (the time is
 the issuer's own clock), or anything if a private key is stolen. Keys are exchanged by the
 two administrators out of band; a receipt from a partner with no key on file is not accepted.
@@ -76,7 +81,7 @@ def split(text: str) -> tuple[str, str | None]:
 # ---------------------------------------------------------------- issuing (the side that answered or decided)
 
 def issue(conn: sqlite3.Connection, partner: sqlite3.Row, kind: str, exchange: str, *, question_sha256: str = "", answer: str = "",
-          outcome: str = "", reference: str = "") -> str:
+          outcome: str = "", reference: str = "", extra: dict | None = None) -> str:
     """Sign a receipt for one event and return it in wire form. Asking twice for the same event returns the same receipt."""
     for _ in range(5):
         had = conn.execute("SELECT body, signature FROM receipts WHERE role = 'issued' AND partner_id = ? AND exchange = ? AND kind = ?",
@@ -84,7 +89,7 @@ def issue(conn: sqlite3.Connection, partner: sqlite3.Row, kind: str, exchange: s
         if had:
             return _encode(had["body"].encode(), had["signature"])
         last = conn.execute("SELECT id, seq FROM receipts WHERE role = 'issued' AND partner_id = ? ORDER BY seq DESC LIMIT 1", (partner["id"],)).fetchone()
-        body = canon({"v": 1, "kind": kind, "issuer_key": federation.public_key(conn), "counterparty_key": partner["public_key"] or "",
+        body = canon({**(extra or {}), "v": 1, "kind": kind, "issuer_key": federation.public_key(conn), "counterparty_key": partner["public_key"] or "",
                       "seq": (last["seq"] + 1) if last else 1, "prev": last["id"] if last else "", "exchange": exchange,
                       "question_sha256": question_sha256, "answer_sha256": digest(answer) if answer else "", "outcome": outcome,
                       "reference": reference, "issued_at": int(time.time())})
@@ -117,15 +122,15 @@ def accept_ack(conn: sqlite3.Connection, partner: sqlite3.Row, text: str) -> boo
 # ---------------------------------------------------------------- receiving (the side that asked)
 
 def accept(conn: sqlite3.Connection, partner: sqlite3.Row, token: str, *, exchange: str, question_sha256: str | None = None,
-           answer: str | None = None) -> tuple[str, str | None]:
-    """Check a receipt a partner attached to its message. Returns (status, acknowledgement to send back or None).
+           answer: str | None = None) -> tuple[str, str | None, dict | None]:
+    """Check a receipt a partner attached to its message. Returns (status, acknowledgement to send back or None, the receipt if verified).
     status is "verified", "unverified" (no key on file for them) or "invalid: <why>"."""
     def bad(why: str):
         audit.log(conn, None, "receipt_rejected", partner=partner["name"], reason=why, exchange=exchange)
-        return f"invalid: {why}", None
+        return f"invalid: {why}", None, None
 
     if not partner["public_key"]:
-        return "unverified", None
+        return "unverified", None, None
     try:
         body, signature, r = _decode(token)
     except (ValueError, TypeError):
@@ -148,7 +153,7 @@ def accept(conn: sqlite3.Connection, partner: sqlite3.Row, token: str, *, exchan
                  (_id(body), partner["id"], r["kind"], int(r.get("seq") or 0), str(r.get("prev") or ""), exchange, body.decode(), signature,
                   ack_body.decode(), ack_signature))
     conn.commit()
-    return "verified", ACK_PREFIX + _encode(ack_body, ack_signature)
+    return "verified", ACK_PREFIX + _encode(ack_body, ack_signature), {**r, "id": _id(body)}
 
 
 # ---------------------------------------------------------------- export and checking

@@ -61,7 +61,7 @@ def net(client, conn, who, monkeypatch):
     federation.reset_breakers()
     for d in docs:
         knowledge.delete_document(conn, d)
-    for table in ("partners", "totem_inbound", "totem_outbound", "actions", "receipts"):
+    for table in ("partners", "totem_inbound", "totem_outbound", "actions", "receipts", "partner_forwards"):
         conn.execute(f"DELETE FROM {table}")
     conn.execute("DELETE FROM teams WHERE name LIKE 'partner:%'")
     conn.commit()

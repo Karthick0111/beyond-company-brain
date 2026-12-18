@@ -654,6 +654,8 @@ class TotemPeerIn(BaseModel):
     outbound_max_taint: int = Field(default=1, ge=0, le=3)
     contact_email: str = Field(default="", max_length=200)
     public_key: str = Field(default="", max_length=60)
+    onward_max_classification: int = Field(default=-1, ge=-1, le=3)   # questions they forward for others: -1 = refuse
+    forward_to: list[str] | None = None                               # partners their unanswered questions may be passed to
 
 
 @app.get("/api/admin/totem")
@@ -665,11 +667,12 @@ def admin_totem(_: Principal = Depends(admin_user), conn: sqlite3.Connection = D
 def admin_totem_peer(body: TotemPeerIn, p: Principal = Depends(admin_user), conn: sqlite3.Connection = Depends(get_conn)):
     """Say which partner company a Totem address is. Until then that address is told only "not set up"."""
     try:
-        totem.add_peer(conn, body.name, body.address, body.max_classification, body.outbound_max_taint, body.contact_email, body.public_key)
+        totem.add_peer(conn, body.name, body.address, body.max_classification, body.outbound_max_taint, body.contact_email, body.public_key,
+                       body.onward_max_classification, body.forward_to)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     audit.log(conn, p.id, "partner_added", partner=body.name.lower(), totem_address=body.address, max_classification=body.max_classification,
-              contact=body.contact_email)
+              contact=body.contact_email, onward_max_classification=body.onward_max_classification, forward_to=body.forward_to)
     return {"ok": True}
 
 

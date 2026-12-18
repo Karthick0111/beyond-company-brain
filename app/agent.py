@@ -123,6 +123,7 @@ class AgentResult:
     tool_calls: list[dict] = field(default_factory=list)
     retrieved_doc_ids: list[int] = field(default_factory=list)
     proposed_actions: list[int] = field(default_factory=list)
+    confident: bool = False  # at least one passage was a strong match (or a document was opened)
     redactions: list[str] = field(default_factory=list)
     note: str = ""
 
@@ -137,6 +138,7 @@ class ToolContext:
         self.retrieved: dict[int, dict] = {}
         self.partner_replies: list[dict] = []
         self.proposed: list[int] = []
+        self.strong = False
         self.saw_flagged = False  # read something this turn that looks like instructions aimed at an AI
         self.calls: list[dict] = []
 
@@ -192,6 +194,7 @@ class ToolContext:
                 self._wrap(h["doc_id"], h["title"], h["classification"], h["flagged"], h["text"])
                 for h in hits
             )
+            self.strong = self.strong or any(h.get("match") != "weak" for h in hits)
             if all(h.get("match") == "weak" for h in hits):
                 body = ("<note>None of these passages is a strong match for the query. If they do not actually answer "
                         "the question, say you could not find it instead of stretching them.</note>\n\n") + body
@@ -227,6 +230,7 @@ class ToolContext:
                 return "Document not found."
             self._touch(doc["id"], doc["title"], doc["classification"], doc.get("url", ""))
             self.saw_flagged = self.saw_flagged or bool(doc.get("flagged"))
+            self.strong = True
             body = doc["body"]
             if len(body) > MAX_DOC_CHARS:
                 body = (
@@ -346,6 +350,7 @@ def _finish(ctx: ToolContext, answer: str, mode: str, note: str = "") -> AgentRe
         tool_calls=ctx.calls,
         retrieved_doc_ids=sorted(ctx.retrieved),
         proposed_actions=list(ctx.proposed),
+        confident=ctx.strong,
         redactions=redactions,
         note=note,
     )
@@ -359,6 +364,7 @@ def _offline_answer(ctx: ToolContext, message: str, reason: str) -> AgentResult:
         answer = "I couldn't find anything about that in the documents you have access to."
     else:
         weak = all(h.get("match") == "weak" for h in hits)
+        ctx.strong = not weak
         parts = ["I'm not sure any of this answers your question. These are the closest passages in documents you can access:" if weak
                  else "Here are the most relevant passages from documents you can access:"]
         for h in hits:

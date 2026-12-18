@@ -177,12 +177,14 @@
         <table><thead><tr><th>Company</th><th>Address</th><th>May receive up to</th><th>Shared documents</th><th>Status</th></tr></thead><tbody id="partnerRows"></tbody></table></div>
       <div class="card"><h3 style="margin-top:0">Totem network <span class="notice" id="totemNote"></span></h3>
         <p class="sub">Totem decides who may message this assistant. This list decides what each of them may learn or ask for: an address that is not listed here is told nothing.</p>
-        <table><thead><tr><th>Company</th><th>Totem address</th><th>May receive up to</th><th>Shared documents</th><th>Approves their requests</th><th>Signed receipts</th><th>Status</th><th></th></tr></thead><tbody id="totemRows"></tbody></table>
+        <table><thead><tr><th>Company</th><th>Totem address</th><th>May receive up to</th><th>Shared documents</th><th>Approves their requests</th><th>Forwarding</th><th>Signed receipts</th><th>Status</th><th></th></tr></thead><tbody id="totemRows"></tbody></table>
         <form id="totemForm" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
           <input id="tpName" placeholder="Company name" aria-label="Company name" required pattern="[A-Za-z0-9_\-]+" title="Letters, numbers, dashes and underscores" style="width:160px">
           <input id="tpAddress" placeholder="Their Totem address" aria-label="Their Totem address" required style="flex:1;min-width:200px">
           <select id="tpMax" aria-label="May receive up to" style="width:auto"><option value="0">Public only</option><option value="1" selected>Up to Internal</option><option value="2">Up to Confidential</option><option value="3">Up to Restricted</option></select>
           <input id="tpContact" type="email" placeholder="Who approves their requests (optional)" aria-label="Email of the person who approves their requests" style="flex:1;min-width:220px">
+          <select id="tpOnward" aria-label="Questions they forward for other companies" style="width:auto"><option value="-1" selected>Forwarded questions: refuse</option><option value="0">Forwarded questions: Public only</option><option value="1">Forwarded questions: up to Internal</option></select>
+          <input id="tpForward" placeholder="Pass their unanswered questions to (company names)" aria-label="Pass their unanswered questions to these listed companies, separated by commas" style="flex:1;min-width:260px">
           <input id="tpKey" placeholder="Their receipt key (optional)" aria-label="Their receipt key" style="flex:1;min-width:220px">
           <button>Save</button>
         </form>
@@ -360,18 +362,20 @@ async function loadTotem() {
   const approver = (p) => !p.contact ? "Nobody: requests are refused" : t.requests_possible ? esc(p.contact) : `${esc(p.contact)} <span class="notice">(requests are off: set CB_TOTEM_REQUEST_ACTION)</span>`;
   $("totemRows").innerHTML = t.peers.map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(p.address)}</td><td>${esc(p.max_classification_label)}</td>
     <td>${p.shared_documents} <span class="notice">(share with team ${esc(p.share_with_team)})</span></td><td>${approver(p)}</td>
+    <td>Questions they forward: ${esc(p.onward_label)}<br>Their unanswered questions go to: ${p.forward_to.length ? esc(p.forward_to.join(", ")) : "nobody"}</td>
     <td>${p.receipts.issued} sent (${p.receipts.acknowledged} acknowledged), ${p.receipts.received} received${p.has_receipt_key ? "" : ' <span class="notice">(no key for them: theirs cannot be checked)</span>'}<br>
       <button class="link" data-rc-check="${esc(p.name)}">Check</button> <button class="link" data-rc-compare="${esc(p.name)}">Compare with their file</button> <button class="link" data-rc-save="${esc(p.name)}">Download</button></td>
     <td>${p.enabled ? "Active" : "Disabled"}</td>
     <td>${p.enabled ? `<button class="link" data-totem-off="${esc(p.name)}">Disable</button>` : `<button class="link" data-totem-edit='${esc(JSON.stringify(p))}'>Enable</button>`}
-      ${p.enabled ? `<button class="link" data-totem-edit='${esc(JSON.stringify(p))}'>Edit</button>` : ""}</td></tr>`).join("") || '<tr><td colspan="8">No companies listed. Nobody on Totem is answered yet.</td></tr>';
+      ${p.enabled ? `<button class="link" data-totem-edit='${esc(JSON.stringify(p))}'>Edit</button>` : ""}</td></tr>`).join("") || '<tr><td colspan="9">No companies listed. Nobody on Totem is answered yet.</td></tr>';
   $("receiptKey").textContent = t.receipt_key;
 }
 $("totemForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   try {
     await api("/api/admin/totem/peers", { method: "POST", body: { name: $("tpName").value.trim(), address: $("tpAddress").value.trim(),
-      max_classification: Number($("tpMax").value), contact_email: $("tpContact").value.trim(), public_key: $("tpKey").value.trim() } });
+      max_classification: Number($("tpMax").value), contact_email: $("tpContact").value.trim(), public_key: $("tpKey").value.trim(),
+      onward_max_classification: Number($("tpOnward").value), forward_to: $("tpForward").value.split(",").map((x) => x.trim()).filter(Boolean) } });
     $("totemMsg").textContent = `Saved ${$("tpName").value.trim().toLowerCase()}. Share documents with team partner:${$("tpName").value.trim().toLowerCase()} to let them see anything.`;
     e.target.reset(); loadAdmin();
   } catch (err) { $("totemMsg").textContent = err.message; }
@@ -498,6 +502,7 @@ document.addEventListener("click", async (e) => {
   if (t.dataset.totemEdit) {
     const p = JSON.parse(t.dataset.totemEdit);
     $("tpName").value = p.name; $("tpAddress").value = p.address; $("tpMax").value = String(p.max_classification); $("tpContact").value = p.contact || "";
+    $("tpOnward").value = String(Math.min(1, p.onward_max_classification)); $("tpForward").value = p.forward_to.join(", ");
     $("totemMsg").textContent = "Check the details and press Save."; $("tpAddress").focus(); return;
   }
   if (t.dataset.approve || t.dataset.cancel) {

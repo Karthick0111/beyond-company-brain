@@ -127,7 +127,14 @@ CREATE TABLE IF NOT EXISTS partners (
     enabled            INTEGER NOT NULL DEFAULT 1,
     created_at         TEXT NOT NULL DEFAULT (datetime('now')),
     totem_address      TEXT NOT NULL DEFAULT '',
-    contact_user_id    INTEGER
+    contact_user_id    INTEGER,
+    onward_max_classification INTEGER NOT NULL DEFAULT -1  -- questions they FORWARD for someone else: -1 refuse, else highest classification
+);
+-- Whose unanswered questions may be passed on to whom. Nothing is forwarded unless a row says so.
+CREATE TABLE IF NOT EXISTS partner_forwards (
+    from_partner_id INTEGER NOT NULL,
+    to_partner_id   INTEGER NOT NULL,
+    PRIMARY KEY (from_partner_id, to_partner_id)
 );
 CREATE TABLE IF NOT EXISTS federation_identity (
     id          INTEGER PRIMARY KEY CHECK (id = 1),
@@ -179,6 +186,7 @@ CREATE TABLE IF NOT EXISTS totem_inbound (
     state           TEXT NOT NULL DEFAULT 'working' CHECK (state IN ('working','answered','done','skipped')),
     attempts        INTEGER NOT NULL DEFAULT 0,
     action_id       INTEGER,
+    origin          TEXT NOT NULL DEFAULT '',     -- id of the original question when this one was forwarded to us
     received_at     TEXT NOT NULL DEFAULT (datetime('now'))
 );
 -- Questions we sent over Totem, so the reply is recognised as a reply and never answered.
@@ -190,6 +198,8 @@ CREATE TABLE IF NOT EXISTS totem_outbound (
     reply           TEXT,
     question_sha256 TEXT NOT NULL DEFAULT '',
     receipt         TEXT NOT NULL DEFAULT '',     -- verified | unverified | none | invalid: why
+    receipt_id      TEXT NOT NULL DEFAULT '',
+    found           INTEGER,                      -- did they say they found anything (from their receipt)
     created_at      TEXT NOT NULL DEFAULT (datetime('now'))
 );
 -- Signed receipts for exchanges with partner companies: ones we issued and ones we were given. Hashes only, no content.
@@ -244,7 +254,11 @@ _ADDED_COLUMNS = [
     ("partners", "totem_address", "TEXT NOT NULL DEFAULT ''"),  # their agent's address on Totem, if reached that way
     ("partners", "contact_user_id", "INTEGER"),
     ("totem_outbound", "question_sha256", "TEXT NOT NULL DEFAULT ''"),
-    ("totem_outbound", "receipt", "TEXT NOT NULL DEFAULT ''"),               # who here approves what they ask to have done                     # last time permissions were re-checked at the source
+    ("totem_outbound", "receipt", "TEXT NOT NULL DEFAULT ''"),
+    ("totem_outbound", "receipt_id", "TEXT NOT NULL DEFAULT ''"),
+    ("totem_outbound", "found", "INTEGER"),
+    ("totem_inbound", "origin", "TEXT NOT NULL DEFAULT ''"),
+    ("partners", "onward_max_classification", "INTEGER NOT NULL DEFAULT -1"),               # who here approves what they ask to have done                     # last time permissions were re-checked at the source
 ]
 
 
