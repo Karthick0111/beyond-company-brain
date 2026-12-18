@@ -47,6 +47,14 @@ CREATE TABLE IF NOT EXISTS document_acl (
     ref    TEXT NOT NULL DEFAULT '',  -- team id / role name / user id / email / external group; '' for everyone
     PRIMARY KEY (doc_id, kind, ref)
 );
+-- Who a ticket or issue is assigned to, as the tracker says. Used only for a manager's team update.
+CREATE TABLE IF NOT EXISTS work_items (
+    doc_id  INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    email   TEXT NOT NULL,
+    status  TEXT NOT NULL DEFAULT '',
+    updated TEXT NOT NULL DEFAULT '',   -- when the tracker says it last changed (ISO date or date-time)
+    PRIMARY KEY (doc_id, email)
+);
 CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
     text, title, doc_id UNINDEXED, ord UNINDEXED, tokenize='porter unicode61'
 );
@@ -372,6 +380,7 @@ def connect(path: str | None = None) -> sqlite3.Connection:
 
 # Columns added after the first release. Applied to old and new databases alike.
 _ADDED_COLUMNS = [
+    ("users", "manager_id", "INTEGER"),                      # who this person reports to (reporting.py)
     ("users", "sso_subject", "TEXT"),                       # "<issuer>|<sub>" once linked to SSO
     ("documents", "connector", "TEXT NOT NULL DEFAULT ''"),  # '' = added by hand
     ("documents", "external_id", "TEXT"),

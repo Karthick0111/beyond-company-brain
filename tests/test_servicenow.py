@@ -113,7 +113,7 @@ class FakeServiceNow:
 def sn(conn, monkeypatch):
     api = FakeServiceNow()
     api.configure = lambda **c: monkeypatch.setattr(servicenow, "settings", dataclasses.replace(
-        config.settings, servicenow_open_knowledge_bases=("company",), **c))
+        config.settings, **{"servicenow_open_knowledge_bases": ("company",), "servicenow_incident_access": "mirror", **c}))
     api.configure()
     yield api
     for row in conn.execute("SELECT id FROM documents WHERE connector = 'servicenow'").fetchall():

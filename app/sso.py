@@ -21,7 +21,7 @@ from urllib.parse import urlencode
 import httpx
 import jwt
 
-from . import audit
+from . import audit, reporting
 from .config import settings
 
 CALLBACK_PATH = "/api/auth/sso/callback"
@@ -196,6 +196,20 @@ def _sync_role_and_teams(conn: sqlite3.Connection, user: sqlite3.Row, claims: di
         if known and known["name"] != user["role"]:
             conn.execute("UPDATE users SET role = ? WHERE id = ?", (known["name"], user["id"]))
             audit.log(conn, user["id"], "role_set_by_sso", role=known["name"])
+
+    if settings.oidc_manager_claim and settings.oidc_manager_claim in claims:
+        # The identity provider names the manager by email. Someone we do not know (yet) means no manager,
+        # so nobody gains a view of this person's work by accident.
+        named = str(claims[settings.oidc_manager_claim] or "").strip().lower()
+        manager = conn.execute("SELECT id FROM users WHERE email = ?", (named,)).fetchone() if named else None
+        wanted_id = manager["id"] if manager else None
+        if wanted_id != user["manager_id"]:
+            try:
+                reporting.set_manager(conn, user["id"], wanted_id)
+            except reporting.ReportingError:
+                reporting.set_manager(conn, user["id"], None)
+                wanted_id = None
+            audit.log(conn, user["id"], "manager_set_by_sso", manager_id=wanted_id)
 
     if settings.oidc_groups_claim and settings.oidc_groups_claim in claims:
         groups = claims[settings.oidc_groups_claim]

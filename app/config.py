@@ -88,6 +88,7 @@ class Settings:
     oidc_auto_provision: bool
     oidc_default_role: str
     oidc_groups_claim: str
+    oidc_manager_claim: str  # claim holding the email of the person's manager
     oidc_role_claim: str
     oidc_require_verified_email: bool
     # Search
@@ -132,7 +133,8 @@ class Settings:
     servicenow_password: str
     servicenow_api_key: str
     servicenow_sources: tuple[str, ...]  # incidents, knowledge
-    servicenow_incident_access: str  # mirror | everyone
+    servicenow_incident_access: str  # everyone (default: fixes are for all, in a reduced form) | mirror
+    team_update_days: int  # how far back a manager's team update looks
     servicenow_incident_roles: tuple[str, ...]  # roles that may read every incident
     servicenow_incident_query: str  # extra encoded query for incidents
     servicenow_lookback_days: int
@@ -255,6 +257,8 @@ class Settings:
             oidc_default_role=os.environ.get("CB_OIDC_DEFAULT_ROLE", "employee"),
             oidc_groups_claim=os.environ.get("CB_OIDC_GROUPS_CLAIM", ""),
             oidc_role_claim=os.environ.get("CB_OIDC_ROLE_CLAIM", ""),
+            oidc_manager_claim=os.environ.get("CB_OIDC_MANAGER_CLAIM", ""),
+            team_update_days=max(1, int(os.environ.get("CB_TEAM_UPDATE_DAYS", "14"))),
             oidc_require_verified_email=_bool("CB_OIDC_REQUIRE_VERIFIED_EMAIL", True),
             embeddings=os.environ.get("CB_EMBEDDINGS", "local").lower(),
             embedding_model=os.environ.get("CB_EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5"),
@@ -296,7 +300,7 @@ class Settings:
             servicenow_password=os.environ.get("CB_SERVICENOW_PASSWORD", ""),
             servicenow_api_key=os.environ.get("CB_SERVICENOW_API_KEY", ""),
             servicenow_sources=_list("CB_SERVICENOW_SOURCES") or ("incidents", "knowledge"),
-            servicenow_incident_access="everyone" if os.environ.get("CB_SERVICENOW_INCIDENT_ACCESS", "mirror").strip().lower() == "everyone" else "mirror",
+            servicenow_incident_access="mirror" if os.environ.get("CB_SERVICENOW_INCIDENT_ACCESS", "everyone").strip().lower() == "mirror" else "everyone",
             servicenow_incident_roles=tuple(x.strip().lower() for x in os.environ.get("CB_SERVICENOW_INCIDENT_ROLES", "itil").split(",") if x.strip()),
             servicenow_incident_query=os.environ.get("CB_SERVICENOW_INCIDENT_QUERY", "").strip().strip("^"),
             servicenow_lookback_days=int(os.environ.get("CB_SERVICENOW_LOOKBACK_DAYS", "365")),

@@ -18,6 +18,9 @@ ROLES = [
     ("it_admin", 1, "Runs this system; manages users but has no special access to content"),
 ]
 TEAMS = ["engineering", "people", "finance", "sales", "leadership"]
+# Who reports to whom in the sample company: everyone but IT reports to the CEO.
+REPORTS_TO = {"alice@acme.test": "dave@acme.test", "bob@acme.test": "dave@acme.test",
+              "carol@acme.test": "dave@acme.test", "erin@acme.test": "dave@acme.test"}
 USERS = [
     # email, name, role, is_admin, teams
     ("alice@acme.test", "Alice Chen (Engineer)", "engineer", 0, ["engineering"]),
@@ -180,6 +183,8 @@ def _seed(conn: sqlite3.Connection, password: str, ROLES, TEAMS, USERS, DOCS) ->
         )
         for t in teams:
             conn.execute("INSERT INTO user_teams (user_id, team_id) VALUES (?, ?)", (cur.lastrowid, team_id[t]))
+    for person, manager in REPORTS_TO.items():
+        conn.execute("UPDATE users SET manager_id = (SELECT id FROM users WHERE email = ?) WHERE email = ?", (manager, person))
     conn.commit()
     for title, classification, acl, body in DOCS:
         resolved = [(kind, str(team_id[ref]) if kind == "team" else ref) for kind, ref in acl]

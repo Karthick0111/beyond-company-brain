@@ -44,7 +44,7 @@ class FakeJira:
 
     def search(self, jql):
         self.jql = jql
-        return [{"id": i["id"], "key": i["key"], "fields": {k: i["fields"][k] for k in ("summary", "updated")}}
+        return [{"id": i["id"], "key": i["key"], "fields": {k: i["fields"][k] for k in jira.LIST_FIELDS if k in i["fields"]}}
                 for i in self.issues.values()]
 
     def issue(self, issue_id):

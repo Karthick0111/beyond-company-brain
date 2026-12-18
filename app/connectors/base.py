@@ -38,6 +38,10 @@ class ExternalDoc:
     version: str  # changes whenever the content changes
     load_body: Callable[[], str]  # called only when the content is new or changed
     classification: int = 1
+    # For tickets and issues: who the tracker says is working on it (emails), its status there, and when it last changed.
+    assignees: tuple[str, ...] = ()
+    status: str = ""
+    updated: str = ""
 
 
 @dataclass
@@ -124,6 +128,11 @@ def apply_sync(conn: sqlite3.Connection, connector: str, docs: Iterable[External
             else:
                 stats.unchanged += 1
         seen.add(doc_id)
+        conn.execute("DELETE FROM work_items WHERE doc_id = ?", (doc_id,))
+        conn.executemany(
+            "INSERT OR IGNORE INTO work_items (doc_id, email, status, updated) VALUES (?, ?, ?, ?)",
+            [(doc_id, e.strip().lower(), doc.status[:80], doc.updated[:40]) for e in doc.assignees if e and e.strip()],
+        )
 
     stale = [
         r["id"]

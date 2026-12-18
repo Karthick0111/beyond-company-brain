@@ -31,7 +31,7 @@ from .base import ExternalDoc, SyncStats
 
 NAME = "jira"
 CHECK_BATCH = 1000  # the bulk permission check accepts up to 1000 issues per request
-LIST_FIELDS = ["summary", "updated", "project"]
+LIST_FIELDS = ["summary", "updated", "project", "assignee", "status"]
 BODY_FIELDS = ["summary", "description", "comment", "status", "issuetype", "priority", "assignee", "reporter",
                "labels", "resolution", "environment", "parent"]
 
@@ -179,12 +179,14 @@ def collect(api, stats: SyncStats, user_emails: list[str]) -> Iterator[ExternalD
     ids = sorted(issues)
     readers: dict[int, set[str]] = {i: set() for i in ids}
     unmatched = failed = 0
+    accounts: dict[str, str] = {}  # Jira account id -> our person's email
     for email in sorted({e.lower() for e in user_emails}):
         try:
             account = api.find_account(email)
             if account is None:
                 unmatched += 1
                 continue
+            accounts[account] = email
             for start in range(0, len(ids), CHECK_BATCH):
                 batch = ids[start:start + CHECK_BATCH]
                 # Only trust ids we asked about, whatever the response contains.
@@ -218,6 +220,9 @@ def collect(api, stats: SyncStats, user_emails: list[str]) -> Iterator[ExternalD
             version=f"{fields.get('updated', '')}:{key}",
             load_body=lambda i=issue_id: issue_text(api.issue(str(i))),
             classification=settings.jira_classification,
+            assignees=tuple(e for e in [accounts.get((fields.get("assignee") or {}).get("accountId"))] if e),
+            status=_name(fields.get("status")),
+            updated=str(fields.get("updated") or ""),
         )
     if hidden:
         stats.note(f"{hidden} Jira issue(s) were not indexed because nobody with a Company Brain account can view them")

@@ -31,7 +31,7 @@ _TEAMS = "query($cursor: String) { teams(first: 100, after: $cursor) { nodes { i
 _MEMBERS = "query($id: String!, $cursor: String) { team(id: $id) { members(first: 100, after: $cursor) { nodes { email active guest } %s } } }" % PAGE
 _ISSUES = """query($cursor: String, $filter: IssueFilter) {
   issues(first: 50, after: $cursor, filter: $filter) {
-    nodes { id identifier title url updatedAt team { id }
+    nodes { id identifier title url updatedAt team { id } state { name } assignee { email }
             comments(first: 1, orderBy: updatedAt) { nodes { updatedAt } } }
     %s } }""" % PAGE
 _ISSUE = """query($id: String!) { issue(id: $id) {
@@ -151,6 +151,9 @@ def collect(api, stats: SyncStats, group_table: dict[str, set[str]], now: dateti
             version=f"{issue.get('updatedAt', '')}|{last_comment}",
             load_body=lambda issue_id=issue["id"]: issue_text(api.issue(issue_id)),
             classification=settings.linear_classification,
+            assignees=tuple(e for e in [str((issue.get("assignee") or {}).get("email") or "")] if e),
+            status=str((issue.get("state") or {}).get("name") or ""),
+            updated=str(issue.get("updatedAt") or ""),
         )
 
 

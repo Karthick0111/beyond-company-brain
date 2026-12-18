@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import actions, agent, audit, bots, community, housekeeping, mcp_server, mailer, receipts, totem, chat as chat_mod, db, federation, guardrails, knowledge, memory, security, seed, sso, sync
+from . import actions, agent, audit, bots, community, housekeeping, mcp_server, mailer, receipts, totem, chat as chat_mod, db, federation, guardrails, knowledge, memory, reporting, security, seed, sso, sync
 from .access import CLASSIFICATIONS, Principal, label, load_principal
 from .config import settings
 
@@ -126,8 +126,9 @@ class LoginIn(BaseModel):
     password: str
 
 
-def _me(p: Principal) -> dict:
+def _me(p: Principal, conn: sqlite3.Connection | None = None) -> dict:
     return {
+        "reports": reporting.count(conn, p.id) if conn is not None else 0,
         "id": p.id,
         "email": p.email,
         "name": p.name,
@@ -210,12 +211,12 @@ def login(body: LoginIn, conn: sqlite3.Connection = Depends(get_conn)):
         audit.log(conn, row["id"] if row else None, "login_failed", email=email)
         raise HTTPException(401, "Wrong email or password")
     audit.log(conn, row["id"], "login")
-    return {"token": security.issue_token(row["id"]), "user": _me(load_principal(conn, row["id"]))}
+    return {"token": security.issue_token(row["id"]), "user": _me(load_principal(conn, row["id"]), conn)}
 
 
 @app.get("/api/me")
-def me(p: Principal = Depends(current_user)):
-    return _me(p)
+def me(p: Principal = Depends(current_user), conn: sqlite3.Connection = Depends(get_conn)):
+    return _me(p, conn)
 
 
 # ---------- chat ----------
@@ -438,6 +439,7 @@ class UserIn(BaseModel):
 
 
 class UserPatch(BaseModel):
+    manager: str | None = None  # the manager's email; "" for nobody
     role: str | None = None
     teams: list[str] | None = None
     is_admin: bool | None = None
@@ -459,10 +461,24 @@ def _require_role(conn: sqlite3.Connection, role: str) -> None:
         raise HTTPException(400, f"Unknown role: {role}")
 
 
+@app.get("/api/team/update")
+def team_update(days: int | None = None, person: int | None = None, p: Principal = Depends(current_user),
+                conn: sqlite3.Connection = Depends(get_conn)):
+    """What the people below the caller in the reporting line are working on. Nobody else's."""
+    try:
+        update = reporting.team_update(conn, p, days, person)
+    except reporting.ReportingError:
+        raise HTTPException(404, "That person does not report to you")
+    if update["people"]:
+        audit.log(conn, p.id, "team_update_viewed", via="screen", people=len(update["people"]), days=update["days"])
+    return update
+
+
 @app.get("/api/admin/users")
 def admin_users(_: Principal = Depends(admin_user), conn: sqlite3.Connection = Depends(get_conn)):
     rows = conn.execute(
         "SELECT u.id, u.email, u.name, u.role, u.is_admin, u.active, r.clearance, "
+        "(SELECT m.email FROM users m WHERE m.id = u.manager_id) AS manager, "
         "(SELECT group_concat(t.name, ', ') FROM teams t JOIN user_teams ut ON ut.team_id = t.id "
         " WHERE ut.user_id = u.id) AS teams FROM users u JOIN roles r ON r.name = u.role ORDER BY u.name"
     )
@@ -492,6 +508,16 @@ def admin_update_user(user_id: int, body: UserPatch, p: Principal = Depends(admi
         raise HTTPException(404, "User not found")
     if user_id == p.id and (body.is_admin is False or body.active is False):
         raise HTTPException(400, "You cannot remove your own admin access or deactivate yourself")
+    if body.manager is not None:
+        manager = None
+        if body.manager.strip():
+            manager = conn.execute("SELECT id FROM users WHERE email = ?", (body.manager.strip().lower(),)).fetchone()
+            if manager is None:
+                raise HTTPException(400, "No user with that manager email")
+        try:
+            reporting.set_manager(conn, user_id, manager["id"] if manager else None)
+        except reporting.ReportingError as exc:
+            raise HTTPException(400, str(exc))
     if body.role is not None:
         _require_role(conn, body.role)
         conn.execute("UPDATE users SET role = ? WHERE id = ?", (body.role, user_id))

@@ -47,7 +47,8 @@ class FakeLinear:
     def issues(self, since, team_ids):
         self.asked = (since, team_ids)
         return [{"id": i, "identifier": ident, "title": "T " + ident, "url": f"https://linear.app/acme/issue/{ident}",
-                 "updatedAt": self.updated[i], "team": {"id": t},
+                 "updatedAt": self.updated[i], "team": {"id": t}, "state": {"name": "In Progress"},
+                 "assignee": {"email": "Alice@acme.test"} if i == "i1" else None,
                  "comments": {"nodes": [{"updatedAt": self.comment_at[i]}] if i in self.comment_at else []}}
                 for i, (t, ident, _) in self.issue_defs.items()]   # deliberately ignores team_ids
 

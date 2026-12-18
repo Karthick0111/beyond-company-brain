@@ -16,10 +16,10 @@ Knowledge articles (kb_knowledge, published and still valid)
   knowledge base with NO read criteria          -> not indexed, unless listed in CB_SERVICENOW_OPEN_KNOWLEDGE_BASES,
                                                    in which case every active ServiceNow user with a matching email reads it
 Incidents (state Resolved or Closed only)
-  CB_SERVICENOW_INCIDENT_ACCESS=mirror (default) -> the caller, whoever opened it, the assignee, the watch list, and holders
-                                                    of CB_SERVICENOW_INCIDENT_ROLES (default itil)
-  CB_SERVICENOW_INCIDENT_ACCESS=everyone         -> everyone at the company, but only a reduced text: short description,
-                                                    category and the resolution. No description, no people.
+  CB_SERVICENOW_INCIDENT_ACCESS=everyone (default) -> everyone at the company, but only a reduced text: short description,
+                                                      category and the resolution. No description, no people.
+  CB_SERVICENOW_INCIDENT_ACCESS=mirror             -> the caller, whoever opened it, the assignee, the watch list, and holders
+                                                      of CB_SERVICENOW_INCIDENT_ROLES (default itil); the full text
   Work notes and comments are never read.
 
 People are matched by email to ACTIVE ServiceNow users. No match, or two active users with
@@ -220,6 +220,10 @@ def incidents(api, stats: SyncStats, people: dict[str, str], now: datetime) -> I
             version=f"{row.get('sys_updated_on', '')}:{'reduced' if everyone else 'full'}",
             load_body=lambda r=row: incident_text(r, reduced=everyone),
             classification=settings.servicenow_classification,
+            # The reduced form shared with everyone carries no people, so it records no assignee either.
+            assignees=() if everyone else tuple(e for e in [people.get(row.get("assigned_to"))] if e),
+            status="Resolved",
+            updated=str(row.get("sys_updated_on") or ""),
         )
     if hidden:
         stats.note(f"{hidden} ServiceNow incident(s) were not indexed because nobody with a Company Brain account may read them")

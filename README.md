@@ -14,6 +14,9 @@ person asking, or the company that answers. It reaches them through a connector 
 - **Access control by role and team.** Every answer is built only from documents that person
   may read; confidential data is never shown to someone without access, and an administrator
   is not a way around that. See [How access control works](#how-access-control-works).
+- **Fixes are for everyone, a team's progress is for its managers.** A resolved problem and its
+  fix can be found by every employee. What a person is working on is shown, as an update, only
+  to the managers above them. See [Who sees what](#who-sees-what-fixes-and-team-updates).
 - **Company knowledge from where it lives.** Connectors for Google Drive (including PDF and
   Office files), Slack, Confluence, Notion, Jira, GitHub, Linear, Microsoft Teams, SharePoint
   and OneDrive, ServiceNow and named mailboxes, each keeping the source's own permissions.
@@ -84,6 +87,8 @@ All of the Totem side has been run between simulated companies on a stand-in for
 - If nothing answers a problem, it drafts a ticket for the right team. The employee approves
   it before anything is created.
 - When IT resolves the ticket, the fix is recorded, so the next person gets it at once.
+- A manager asks "what is my team working on?" or opens **My team** and gets the tickets
+  assigned to the people who report to them. Nobody outside that reporting line gets it.
 - People who use Claude or another assistant can connect it over
   [MCP](#use-it-from-another-ai-assistant-mcp) with a personal token.
 
@@ -122,9 +127,15 @@ similar companies, and a warning from three of them waiting for review:
 
 ![Admin screen showing the company's setup profile and a warning from similar companies with a fix and its track record](docs/screenshots/admin-warnings-from-similar-companies.jpg)
 
+A manager's **My team** screen: the tickets assigned to the people who report to them. One of
+Alice's items sits in a place this manager cannot open, so it is counted and not named:
+
+![A manager's My team screen listing the tickets of two reports, with one item counted but not listed](docs/screenshots/manager-my-team.jpg)
+
 These were taken from the sample company running locally without Claude credentials, so the
 chat shows quoted passages (search-only mode) rather than a written answer. The warning and
-setup rows in the admin screenshot are sample data entered for the picture.
+setup rows in the admin screenshot, and the tickets on the My team screen, are sample data
+entered for the picture.
 
 ## Run it
 
@@ -225,12 +236,75 @@ Any OpenID Connect provider works (Google Workspace, Okta, Microsoft Entra ID, A
    `CB_OIDC_ALLOWED_DOMAINS` in `.env` and restart. A "Sign in with SSO" button appears.
 3. Once it works, set `CB_PASSWORD_LOGIN=0`.
 
+## Who sees what: fixes and team updates
+
+Two kinds of information sit at opposite ends, and the app treats them differently.
+
+**A fix to a problem is open to everyone.** Useful general knowledge should not depend on who
+you are:
+
+- A ticket raised through Company Brain and then resolved is recorded with its fix and can be
+  found by every employee.
+- Resolved ServiceNow incidents are shared with every employee by default
+  (`CB_SERVICENOW_INCIDENT_ACCESS=everyone`), in a reduced form: the short description, the
+  category and the resolution. No description and no people. Set it to `mirror` to keep the
+  full text for the people on the incident only. See [ServiceNow](#connectors).
+- A warning from similar companies that the administrator publishes is readable by everyone.
+
+Everything else from a connector keeps the source's own permissions.
+
+**What a team is working on is for its managers only.** Who reports to whom is a second kind
+of access, beside teams, roles and clearance. It opens exactly one thing: an update on the
+tickets and issues assigned to the people below you, in progress and finished, over the last
+`CB_TEAM_UPDATE_DAYS` (default 14). A manager asks in chat ("what is my team working on?",
+"what is Erin working on?") or opens **My team**.
+
+- **Only someone above a person in the reporting line gets their update**: their manager, that
+  manager's manager, and so on up. A peer, a manager in another branch, someone below them, and
+  an administrator who is not above them get nothing. Asking for a person who is not yours gets
+  the same refusal whether or not that person exists.
+- **The reporting line decides whose work is listed. It does not open the tickets.** An item
+  appears only if the manager may read it anyway, by the tracker's own permissions and their
+  clearance. Items they may not read are counted ("1 more item is in a place you do not have
+  access to") and never named.
+- **Read fresh every time.** Move someone to another manager, or deactivate them, and the old
+  manager's view is gone on the next request. If a manager in the middle is deactivated, the
+  people under them still roll up to the manager above.
+- **Never leaves the company.** A team question is not passed to partner companies or to
+  similar companies, another company's assistant cannot ask for it, and it is not offered over
+  MCP. Each view is written to the audit log.
+
+Where the reporting line comes from: an administrator sets **Reports to** for each person on
+the Admin screen, or the identity provider sends it. With `CB_OIDC_MANAGER_CLAIM` set to the
+claim holding the manager's email, it is re-applied at every sign-in; a manager the app does
+not know means no manager, so nobody gains a view by accident. A line that would form a loop
+is refused.
+
+Where the work comes from: the assignee, status and last change of each item in Jira and
+Linear, and of resolved ServiceNow incidents when incidents are in `mirror` mode. Limits to
+know about:
+
+- It is ticket assignments only. Work that is not in a tracker does not appear, and GitHub
+  issues are not included because GitHub does not give the connector people's emails.
+- Jira and Linear people are matched by email. Someone with no matching account has no items.
+- The update lists titles, status and dates. It is a list, not a written summary, unless Claude
+  is connected to phrase it.
+- A person who is not a manager can still search for tickets they are allowed to read, and a
+  ticket's text may name its assignee. The reporting line guards the collected update on a
+  person, not the tracker's own visibility.
+- Without Claude connected, the question is recognised by its wording ("my team", "my
+  reports", or a report's first name with "working on" or "status"). Other phrasings fall
+  back to ordinary search.
+
+Tested in `tests/test_reporting.py` against simulated trackers, not live ones.
+
 Behaviour worth knowing:
 
 - First sign-in creates the account with `CB_OIDC_DEFAULT_ROLE`. Existing accounts are linked by
   email, then pinned to that provider identity; a different identity claiming the same email is refused.
 - Set `CB_OIDC_GROUPS_CLAIM` and/or `CB_OIDC_ROLE_CLAIM` to make the provider the source of truth
-  for teams and job role. They are re-applied at every sign-in. Group names must match existing
+  for teams and job role, and `CB_OIDC_MANAGER_CLAIM` (the manager's email) for the
+  [reporting line](#who-sees-what-fixes-and-team-updates). They are re-applied at every sign-in. Group names must match existing
   team names; unknown groups are ignored, not created.
 - Unverified emails are refused by default. Microsoft Entra does not send `email_verified`; either
   add it as an optional claim or set `CB_OIDC_REQUIRE_VERIFIED_EMAIL=0` knowing that Entra's
@@ -436,11 +510,11 @@ thing. So such a base is skipped (and reported in the sync notes) until you name
 category, description, close code and resolution notes. Work notes and comments are never
 read. You choose who finds them with `CB_SERVICENOW_INCIDENT_ACCESS`:
 
-- `mirror` (default): the caller, whoever opened it, the assignee, the watch list, and anyone
+- `mirror`: the caller, whoever opened it, the assignee, the watch list, and anyone
   holding a role in `CB_SERVICENOW_INCIDENT_ROLES` (default `itil`). This approximates the
   out-of-the-box rules; if your instance restricts incidents further (by company or domain,
   say), set the roles to match or leave them empty.
-- `everyone`: every employee can find resolved incidents that have resolution notes, in a
+- `everyone` (default): every employee can find resolved incidents that have resolution notes, in a
   reduced form: short description, category and the resolution. No description and no people.
   This is what makes "someone already had this problem" work for ordinary employees, but short
   descriptions and resolution notes can still contain personal details. It is your decision;
@@ -1052,6 +1126,7 @@ app/explain.py     independent access rules: admin access check and leak-test or
 app/leakcheck.py   every person x every document leak test
 twoco/             two-company demo and fault-injection benchmark
 app/memory.py      scoped, classified memory
+app/reporting.py   the reporting line and the manager-only team update
 app/mcp_server.py  MCP server at /mcp: personal tokens and three read-only tools
 app/community.py   anonymous help from similar companies: relay, track records, early warning
 app/housekeeping.py  hourly cleanup of what is no longer needed
