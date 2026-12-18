@@ -41,6 +41,7 @@ class Settings:
     actions_jira_issue_type: str
     actions_github_repos: tuple[str, ...]
     actions_linear_teams: tuple[str, ...]
+    actions_servicenow_groups: tuple[str, ...]  # assignment group names an incident may be created for
     actions_max_classification: int
     totem_base_url: str
     totem_api_key: str
@@ -108,6 +109,18 @@ class Settings:
     github_lookback_days: int
     github_classification: int
     github_api_url: str
+    servicenow_url: str
+    servicenow_username: str
+    servicenow_password: str
+    servicenow_api_key: str
+    servicenow_sources: tuple[str, ...]  # incidents, knowledge
+    servicenow_incident_access: str  # mirror | everyone
+    servicenow_incident_roles: tuple[str, ...]  # roles that may read every incident
+    servicenow_incident_query: str  # extra encoded query for incidents
+    servicenow_lookback_days: int
+    servicenow_knowledge_bases: tuple[str, ...]  # titles to index; empty = all
+    servicenow_open_knowledge_bases: tuple[str, ...]  # titles with no read criteria that every ServiceNow user may read
+    servicenow_classification: int
     linear_api_key: str
     linear_teams: tuple[str, ...]
     linear_lookback_days: int
@@ -175,6 +188,7 @@ class Settings:
             actions_jira_issue_type=os.environ.get("CB_ACTIONS_JIRA_ISSUE_TYPE", "Task"),
             actions_github_repos=_list("CB_ACTIONS_GITHUB_REPOS"),
             actions_linear_teams=_list("CB_ACTIONS_LINEAR_TEAMS"),
+            actions_servicenow_groups=_list("CB_ACTIONS_SERVICENOW_GROUPS"),
             actions_max_classification=int(os.environ.get("CB_ACTIONS_MAX_CLASSIFICATION", "1")),
             totem_base_url=os.environ.get("CB_TOTEM_BASE_URL", "https://totemlayer.com"),
             totem_api_key=os.environ.get("CB_TOTEM_API_KEY", ""),
@@ -240,6 +254,18 @@ class Settings:
             github_lookback_days=int(os.environ.get("CB_GITHUB_LOOKBACK_DAYS", "365")),
             github_classification=int(os.environ.get("CB_GITHUB_CLASSIFICATION", "1")),
             github_api_url=os.environ.get("CB_GITHUB_API_URL", "https://api.github.com"),
+            servicenow_url=os.environ.get("CB_SERVICENOW_URL", "").rstrip("/"),
+            servicenow_username=os.environ.get("CB_SERVICENOW_USERNAME", ""),
+            servicenow_password=os.environ.get("CB_SERVICENOW_PASSWORD", ""),
+            servicenow_api_key=os.environ.get("CB_SERVICENOW_API_KEY", ""),
+            servicenow_sources=_list("CB_SERVICENOW_SOURCES") or ("incidents", "knowledge"),
+            servicenow_incident_access="everyone" if os.environ.get("CB_SERVICENOW_INCIDENT_ACCESS", "mirror").strip().lower() == "everyone" else "mirror",
+            servicenow_incident_roles=tuple(x.strip().lower() for x in os.environ.get("CB_SERVICENOW_INCIDENT_ROLES", "itil").split(",") if x.strip()),
+            servicenow_incident_query=os.environ.get("CB_SERVICENOW_INCIDENT_QUERY", "").strip().strip("^"),
+            servicenow_lookback_days=int(os.environ.get("CB_SERVICENOW_LOOKBACK_DAYS", "365")),
+            servicenow_knowledge_bases=_list("CB_SERVICENOW_KNOWLEDGE_BASES"),
+            servicenow_open_knowledge_bases=_list("CB_SERVICENOW_OPEN_KNOWLEDGE_BASES"),
+            servicenow_classification=int(os.environ.get("CB_SERVICENOW_CLASSIFICATION", "1")),
             linear_api_key=os.environ.get("CB_LINEAR_API_KEY", ""),
             linear_teams=_list("CB_LINEAR_TEAMS"),
             linear_lookback_days=int(os.environ.get("CB_LINEAR_LOOKBACK_DAYS", "365")),

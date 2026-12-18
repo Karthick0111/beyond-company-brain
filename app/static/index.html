@@ -250,7 +250,7 @@ async function api(path, opts = {}) {
   if (!res.ok) throw new Error(data.detail || "Something went wrong");
   return data;
 }
-const SOURCES = { gdrive: "Google Drive", slack: "Slack", confluence: "Confluence", notion: "Notion", jira: "Jira", github: "GitHub", linear: "Linear", msteams: "Microsoft Teams", sharepoint: "SharePoint / OneDrive" };
+const SOURCES = { gdrive: "Google Drive", slack: "Slack", confluence: "Confluence", notion: "Notion", jira: "Jira", github: "GitHub", linear: "Linear", servicenow: "ServiceNow", msteams: "Microsoft Teams", sharepoint: "SharePoint / OneDrive" };
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const tag = (level, text) => `<span class="tag c${level}">${esc(text)}</span>`;
 

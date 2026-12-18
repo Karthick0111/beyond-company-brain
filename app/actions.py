@@ -23,6 +23,7 @@ Kinds (each is on only when its connector is configured AND its allowlist is set
   jira   -> create an issue in one of CB_ACTIONS_JIRA_PROJECTS
   github -> open an issue in one of CB_ACTIONS_GITHUB_REPOS (in CB_GITHUB_ORG)
   linear -> create an issue for one of CB_ACTIONS_LINEAR_TEAMS (team keys)
+  servicenow -> create an incident for one of CB_ACTIONS_SERVICENOW_GROUPS (assignment group names), with the person as caller
 """
 from __future__ import annotations
 
@@ -33,7 +34,7 @@ from typing import Callable
 from . import audit, guardrails
 from .access import Principal, label
 from .config import settings
-from .connectors import github, jira, linear
+from .connectors import github, jira, linear, servicenow
 
 MAX_TITLE, MAX_BODY = 200, 8000
 MAX_PENDING_PER_USER = 10
@@ -80,10 +81,16 @@ def _linear(target: str, title: str, body: str) -> tuple[str, str]:
     return out["issue"]["url"], out["issue"]["identifier"]
 
 
+def _servicenow(target: str, title: str, body: str, requester_email: str = "") -> tuple[str, str]:
+    return servicenow.create_incident(servicenow.make_api(), target, title, body, requester_email)
+
+
 # kind -> (label, what a target is, allowlist, connector configured?, executor). Tests swap executors.
 KINDS: dict[str, dict] = {
     "jira": {"label": "Jira issue", "target": "project key", "allow": lambda: settings.actions_jira_projects, "ready": jira.configured, "run": _jira},
     "github": {"label": "GitHub issue", "target": "repository", "allow": lambda: settings.actions_github_repos, "ready": github.configured, "run": _github},
+    "servicenow": {"label": "ServiceNow incident", "target": "assignment group", "allow": lambda: settings.actions_servicenow_groups,
+                   "ready": servicenow.configured, "run": _servicenow, "as_person": True},  # as_person: the executor is also given the approver's email
     "linear": {"label": "Linear issue", "target": "team key", "allow": lambda: settings.actions_linear_teams, "ready": linear.configured, "run": _linear},
 }
 
@@ -228,7 +235,9 @@ def approve(conn: sqlite3.Connection, p: Principal, action_id: int, title: str |
     row = get(conn, p, action_id)
     audit.log(conn, p.id, "action_approved", action_id=action_id, kind=row["kind"], target=row["target"], title=row["title"])
     try:
-        url, ref = (run or KINDS[row["kind"]]["run"])(row["target"], row["title"], row["body"] + _footer(p))
+        kind = KINDS[row["kind"]]
+        extra = (p.email,) if run is None and kind.get("as_person") else ()
+        url, ref = (run or kind["run"])(row["target"], row["title"], row["body"] + _footer(p), *extra)
     except Exception as exc:
         # Not retried automatically: we cannot know whether the other system created it before failing.
         conn.execute("UPDATE actions SET status = 'failed', error = ? WHERE id = ?", (f"{type(exc).__name__}: {exc}"[:300], action_id))

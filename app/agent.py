@@ -331,7 +331,7 @@ def _partner_context(p: Principal, partner_names: list[str]) -> str:
 
 
 _CITE = re.compile(r"\[doc:(\d+)\]")
-_TICKET = re.compile(r"^/ticket\s+(\w+)\s+([\w./\-]+)\s*:\s*([^\n]+)(?:\n+(.*))?$", re.S | re.I)
+_TICKET = re.compile(r"^/ticket\s+(\w+)\s+([\w./\-]+(?: [\w./\-]+)*)\s*:\s*([^\n]+)(?:\n+(.*))?$", re.S | re.I)  # a target may be several words
 _AT = re.compile(r"^@([A-Za-z0-9_\-]+)[\s,:]+(.+)$", re.S)
 
 

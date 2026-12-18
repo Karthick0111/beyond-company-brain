@@ -135,6 +135,10 @@ settings on every sync. They never widen access: anything they can't interpret i
 | GitHub: public repository | everyone |
 | Linear: issue in a public team | every active workspace member, plus guests added to that team |
 | Linear: issue in a private team | that team's members only |
+| ServiceNow: knowledge article | people named by the knowledge base's and the article's Can Read criteria (directly, by group or by role), minus Cannot Read |
+| ServiceNow: criteria by company, department, location or script | Can Read: grants nobody. Cannot Read: the article is not indexed |
+| ServiceNow: knowledge base with no read criteria | not indexed, unless you list it in `CB_SERVICENOW_OPEN_KNOWLEDGE_BASES` |
+| ServiceNow: resolved incident | the caller, opener, assignee, watch list and holders of `CB_SERVICENOW_INCIDENT_ROLES`; or everyone, in reduced form, if you choose that |
 | Jira: issue | the people Jira itself says can browse that issue (permission scheme and security level included) |
 | Jira: comment restricted to a role or group | left out |
 | Notion: page under a section you mapped | the audience you declared for that section (Notion's own sharing can't be read) |
@@ -158,7 +162,7 @@ are still subject to the clearance rule via `CB_GDRIVE_CLASSIFICATION` / `CB_SLA
 
 A sync that fails is retried after 1, 5 and then 15 minutes, per source, so one outage does not
 push content towards the staleness limit. Syncs run every `CB_SYNC_INTERVAL_MINUTES`, from **Admin → Connectors → Sync now**, or with
-`python -m app.sync gdrive|slack|confluence|notion|jira|github|linear|msteams|sharepoint|all`.
+`python -m app.sync gdrive|slack|confluence|notion|jira|github|linear|msteams|sharepoint|servicenow|all`.
 
 **Google Drive setup**
 
@@ -235,6 +239,49 @@ repositories here, and the sync notes list those logins so you can add them to t
 Public repositories are readable by every Company Brain user. A repository whose access list
 can't be read is skipped. For GitHub Enterprise Server set `CB_GITHUB_API_URL`. Tested against a
 simulated GitHub only.
+
+**ServiceNow setup**
+
+1. Create a dedicated integration user and set `CB_SERVICENOW_URL`
+   (`https://<instance>.service-now.com`) with `CB_SERVICENOW_USERNAME` and
+   `CB_SERVICENOW_PASSWORD`, or an inbound REST API key in `CB_SERVICENOW_API_KEY`.
+2. Give that user read access, through the Table API, to: `incident`, `kb_knowledge`,
+   `kb_knowledge_base`, `kb_uc_can_read_mtom`, `kb_uc_cannot_read_mtom`, `user_criteria`,
+   `sys_user`, `sys_user_grmember`, `sys_user_has_role` and `sys_user_group`.
+3. Optionally limit it: `CB_SERVICENOW_SOURCES` (`incidents`, `knowledge`),
+   `CB_SERVICENOW_KNOWLEDGE_BASES` (titles), `CB_SERVICENOW_LOOKBACK_DAYS`,
+   `CB_SERVICENOW_INCIDENT_QUERY` (an encoded query added to the incident filter).
+
+*Knowledge.* Each published, still-valid article is one document. ServiceNow cannot be asked
+what another person may read, so the connector rebuilds access from the user criteria it can
+read: people named directly, through a group, or through a role. Parts it cannot resolve
+(company, department, location, script) grant nobody in a Can Read rule, and in a Cannot Read
+rule mean the article is not indexed at all. An article's own criteria are applied on top of
+its knowledge base's and can only narrow. Nested groups and "can contribute" access are not
+followed, so some people who can read an article in ServiceNow will not find it here.
+
+A knowledge base with **no** Can Read criteria is readable by all users in a default
+ServiceNow, but an account that lacks access to the criteria tables sees exactly the same
+thing. So such a base is skipped (and reported in the sync notes) until you name it in
+`CB_SERVICENOW_OPEN_KNOWLEDGE_BASES`. Check in ServiceNow that it really is open first.
+
+*Incidents.* Only Resolved and Closed incidents are indexed: number, short description,
+category, description, close code and resolution notes. Work notes and comments are never
+read. You choose who finds them with `CB_SERVICENOW_INCIDENT_ACCESS`:
+
+- `mirror` (default): the caller, whoever opened it, the assignee, the watch list, and anyone
+  holding a role in `CB_SERVICENOW_INCIDENT_ROLES` (default `itil`). This approximates the
+  out-of-the-box rules; if your instance restricts incidents further (by company or domain,
+  say), set the roles to match or leave them empty.
+- `everyone`: every employee can find resolved incidents that have resolution notes, in a
+  reduced form: short description, category and the resolution. No description and no people.
+  This is what makes "someone already had this problem" work for ordinary employees, but short
+  descriptions and resolution notes can still contain personal details. It is your decision;
+  `CB_SERVICENOW_INCIDENT_QUERY` (for example `category=hardware^ORcategory=software`) narrows it.
+
+People are matched by email to active ServiceNow users. No match, or two active users with the
+same email, means that person finds nothing from ServiceNow. Tested against a simulated
+ServiceNow only; table and field names are the out-of-the-box ones.
 
 **Linear setup**
 
@@ -455,13 +502,14 @@ against simulated Slack and Bot Framework services only.
 
 ## Actions with approval
 
-The assistant can propose creating a ticket in Jira, GitHub or Linear. It can never create one:
+The assistant can propose creating a ticket in Jira, GitHub, Linear or ServiceNow. It can never create one:
 only the person it is working for can, by pressing **Approve and create** on the draft shown in
 the chat. They can edit the title and details first, or cancel.
 
 - **Off by default.** A kind is available only when its connector is configured *and* you list
   where tickets may go: `CB_ACTIONS_JIRA_PROJECTS`, `CB_ACTIONS_GITHUB_REPOS`,
-  `CB_ACTIONS_LINEAR_TEAMS`. Anywhere else is refused.
+  `CB_ACTIONS_LINEAR_TEAMS`, `CB_ACTIONS_SERVICENOW_GROUPS` (assignment group names). Anywhere
+  else is refused. A ServiceNow incident is created with the approver as its caller.
 - **Proposing and doing are separate.** The assistant's tool only saves a draft. Creating
   happens in a signed-in request from the same person; no tool or message can approve.
 - **Created once.** A double click or a retry cannot file two tickets. If the other system
@@ -479,7 +527,7 @@ the chat. They can edit the title and details first, or cancel.
 
 The connector's credentials need permission to create issues (for example GitHub
 `Issues: write`), which the read-only connector setup above does not grant. Creating tickets
-has been tried against a stand-in Jira only; the GitHub and Linear calls are untested against
+has been tried against a stand-in Jira and ServiceNow only; the GitHub and Linear calls are untested against
 the real services.
 
 ## Totem (agent network)
@@ -673,8 +721,9 @@ What this does not hide, and other limits:
   know is invisible to it. With the language model off, "do our documents answer this?" is a
   search-strength check, plus, for a report that something is broken, whether a passage reads
   like a fix. Neither has been tried with Claude writing the answers.
-- There is no ServiceNow or email connector yet: ticket history reaches Company Brain through
-  recorded fixes and the Jira, GitHub and Linear connectors.
+- Ticket history comes from the ServiceNow, Jira, GitHub and Linear connectors and from
+  recorded fixes. There is no email connector. With ServiceNow, route tickets with
+  `CB_HELPDESK_ROUTES` such as `vpn=servicenow:network,default=servicenow:service desk`.
 
 Try it (four local instances and a stand-in network and ticket system):
 
@@ -729,7 +778,7 @@ app/leakcheck.py   every person x every document leak test
 twoco/             two-company demo and fault-injection benchmark
 app/memory.py      scoped, classified memory
 app/sso.py         OpenID Connect sign-in
-app/connectors/    Google Drive, Slack, Confluence, Notion, Jira, GitHub, Linear, Microsoft Teams and SharePoint/OneDrive, plus the shared sync rules (base.py)
+app/connectors/    Google Drive, Slack, Confluence, Notion, Jira, GitHub, Linear, Microsoft Teams, SharePoint/OneDrive and ServiceNow, plus the shared sync rules (base.py)
 app/sync.py        runs connectors: scheduler, admin trigger, CLI
 app/agent.py       Claude tool loop (search, read, remember, recall) and search-only fallback
 app/guardrails.py  redaction and injection flagging
@@ -743,7 +792,7 @@ tests/             access-control test suite:  uv run pytest
 - Set a strong `CB_SECRET_KEY`, turn off `CB_SEED_DEMO`, and serve behind HTTPS.
 - Turn on SSO and then set `CB_PASSWORD_LOGIN=0`. SAML-only providers and SCIM deprovisioning
   are not supported yet.
-- The connectors have been tested against simulated Drive, Slack, Confluence, Notion, Jira, GitHub, Linear, Microsoft Teams and SharePoint/OneDrive APIs, not live
+- The connectors have been tested against simulated Drive, Slack, Confluence, Notion, Jira, GitHub, Linear, Microsoft Teams, SharePoint/OneDrive and ServiceNow APIs, not live
   workspaces. Run a first sync on a small shared drive / one channel / one space and check the
   sync notes.
 - Permission changes at the source take effect at the next sync, not instantly.
