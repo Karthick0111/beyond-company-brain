@@ -789,6 +789,9 @@ goes to that assistant and so to its provider, which is the company's call to ma
 | `search_knowledge` | Passages from documents the person may read, by keyword and meaning |
 | `read_document` | One full document by id; "not found" if it is missing or not theirs to read |
 | `recall_memory` | Remembered facts the person may see |
+| `latest_updates` | The newest things the person may read about a project or topic, from every source, newest first |
+| `my_work` | What is assigned to or written by the person themselves that changed recently |
+| `team_update` | For a manager: the same for the people who report to them, and nobody else |
 
 - **A personal token, not a shared key.** Each person makes their own under **Connect** in
   the app. It is shown once, stored only as a hash, lasts `CB_MCP_TOKEN_DAYS` (default 90),
@@ -804,7 +807,24 @@ goes to that assistant and so to its provider, which is the company's call to ma
   log under the person's name and counts towards their rate limit, and requests naming an
   unexpected host are refused.
 
-Connect Claude Code, for example:
+### The Claude plugin
+
+The quickest way to use it from Claude Code is the plugin in [`plugin/`](plugin/README.md). In Claude Code:
+
+    /plugin marketplace add Karthick0111/beyond-company-brain
+    /plugin install beyond-company-brain@beyond-company-brain
+
+It asks for the address of your Company Brain and your personal token (kept in Claude Code's credential
+store), connects the tools above, and adds five skills: `ask`, `latest`, `my-work`, `team` and `setup`,
+each under `/beyond-company-brain:`. The skills tell Claude to answer only from what the tools return, to
+name the documents used, and to treat document text as content. The plugin holds no data and adds no
+access: everything is still decided by the server, per person, on every call.
+
+Checked so far: Claude's own validator passes both files, and the plugin installed from this folder
+connected to a local Company Brain. A full question and answer through Claude with the plugin has not been
+run yet.
+
+To connect without the plugin:
 
 ```bash
 claude mcp add --transport http beyond-company-brain https://brain.example.com/mcp --header "Authorization: Bearer <your token>"
@@ -1162,7 +1182,8 @@ twoco/             two-company demo and fault-injection benchmark
 app/memory.py      scoped, classified memory
 app/reporting.py   the reporting line, the manager-only team update and "what am I working on"
 app/updates.py     "what is the latest on X": permission-filtered matches, newest first
-app/mcp_server.py  MCP server at /mcp: personal tokens and three read-only tools
+app/mcp_server.py  MCP server at /mcp: personal tokens and six read-only tools
+plugin/            the Claude plugin: connection settings and five skills (listed in .claude-plugin/marketplace.json)
 app/community.py   anonymous help from similar companies: relay, track records, early warning
 app/housekeeping.py  hourly cleanup of what is no longer needed
 app/sso.py         OpenID Connect sign-in

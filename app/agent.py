@@ -371,14 +371,7 @@ _TEAM_ASK = re.compile(
 
 def _report_named(conn: sqlite3.Connection, p: Principal, who: str) -> int | None:
     """The id of the one report `who` names. Naming anyone else gives the same refusal as naming nobody real."""
-    who = who.strip().lower()
-    if not who:
-        return None
-    matches = [r for r in reporting.reports(conn, p.id)
-               if who == r["email"].lower() or who in r["name"].lower() or r["name"].lower().split(" (")[0] in who]
-    if len(matches) != 1:
-        raise reporting.ReportingError("That person does not report to you")
-    return matches[0]["id"]
+    return reporting.named(conn, p, who)
 
 
 def _team_ask(conn: sqlite3.Connection, p: Principal, message: str) -> tuple[bool, int | None]:

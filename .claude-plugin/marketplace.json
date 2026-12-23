@@ -1,0 +1,23 @@
+{
+  "name": "beyond-company-brain",
+  "owner": {
+    "name": "Karthick Raja"
+  },
+  "metadata": {
+    "description": "The Claude plugin for Beyond Company Brain, a self-hosted company assistant with role and team access control."
+  },
+  "plugins": [
+    {
+      "name": "beyond-company-brain",
+      "source": "./plugin",
+      "description": "Ask your company's Beyond Company Brain from Claude: answers, the latest on a project, your own work and your team's, each limited to what you are allowed to see.",
+      "category": "productivity",
+      "keywords": [
+        "company-knowledge",
+        "access-control",
+        "mcp",
+        "rag"
+      ]
+    }
+  ]
+}

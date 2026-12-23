@@ -5,6 +5,8 @@ import time
 import pytest
 
 from app import chat, knowledge, main, mcp_server, memory
+from tests.test_reporting import line  # noqa: F401  (Dave <- Bob <- Alice, Dave <- Carol <- Erin)
+from tests.test_updates import kestrel  # noqa: F401  (Kestrel items from seven sources)
 
 
 @pytest.fixture()
@@ -73,7 +75,7 @@ def test_only_a_valid_personal_token_gets_in(mcp, client, conn, login, monkeypat
 
 def test_the_tools_are_read_only_and_answer_as_that_person(mcp, conn, who):
     tools = {t["name"]: t for t in mcp.post(mcp.token("alice"), "tools/list").json()["result"]["tools"]}
-    assert sorted(tools) == ["read_document", "recall_memory", "search_knowledge"]
+    assert sorted(tools) == ["latest_updates", "my_work", "read_document", "recall_memory", "search_knowledge", "team_update"]
     assert all(t["annotations"]["readOnlyHint"] is True and t["annotations"]["destructiveHint"] is False for t in tools.values())
     alice, erin, bob, dave = (mcp.token(w) for w in ("alice", "erin", "bob", "dave"))
     found, _ = mcp.call(alice, "search_knowledge", query="on-call runbook")
@@ -127,3 +129,50 @@ def test_who_the_person_is_today_decides_not_who_they_were_when_the_token_was_ma
     monkeypatch.setattr(chat, "settings", dataclasses.replace(chat.settings, rate_limit_per_minute=0))
     text, is_error = mcp.call(alice, "search_knowledge", query="on-call runbook")
     assert is_error and "Too many" in text
+
+
+def test_updates_through_this_door_follow_the_same_lines_as_the_chat(mcp, conn, who, kestrel):
+    alice, erin, bob, carol, admin = (mcp.token(w) for w in ("alice", "erin", "bob", "carol", "admin"))
+    # The latest on a topic: newest first, and only what each person may read.
+    hers, _ = mcp.call(alice, "latest_updates", topic="project Kestrel")
+    assert hers.index("Kestrel payment retries") < hers.index("Slack #kestrel") < hers.index("KES-1") < hers.index("vendor quote")
+    assert 'status="In Progress"' in hers and "<document id=" in hers
+    theirs, _ = mcp.call(erin, "latest_updates", topic="Kestrel")
+    assert "KES-1" in theirs and "vendor quote" in theirs and "payment retries" not in theirs and "launch moved" not in theirs and "budget" not in theirs
+    assert "most recent before that" in mcp.call(erin, "latest_updates", topic="Kestrel", days=1)[0]
+    assert mcp.call(erin, "latest_updates", topic="zzyzx nothing")[0].startswith(("None of these is a strong match", "Nothing about that"))
+    # Her own work, for anyone.
+    mine, _ = mcp.call(alice, "my_work")
+    assert "What you have been working on" in mine and "KES-1" in mine
+    # A team's work, for its own line of managers only.
+    team, failed = mcp.call(bob, "team_update")
+    assert not failed and "Alice" in team and "KES-1" in team and "Erin" not in team
+    one, failed = mcp.call(bob, "team_update", person="alice")
+    assert not failed and "KES-1" in one
+    refused = [mcp.call(bob, "team_update", person=name) for name in ("erin", "nobody at all")]            # another branch, and nobody real
+    assert all(failed for _, failed in refused) and refused[0][0] == refused[1][0] and "KES-1" not in refused[0][0]
+    assert "KES-1" not in mcp.call(carol, "team_update")[0] and "Alice" not in mcp.call(carol, "team_update")[0]
+    assert "Nobody reports to you" in mcp.call(admin, "team_update")[0]                                 # an admin is not a manager
+    assert "Nobody reports to you" in mcp.call(alice, "team_update")[0]
+    seen = conn.execute("SELECT user_id, detail FROM audit_log WHERE action = 'team_update_viewed' ORDER BY id DESC LIMIT 1").fetchone()
+    assert '"mcp"' in seen["detail"]
+
+
+def test_the_ceiling_for_this_door_covers_updates_too(mcp, conn, who, line):
+    from app.connectors.base import SyncStats, apply_sync
+    from tests.test_reporting import ALICE, ticket
+    apply_sync(conn, "upd-ceiling", [ticket("HR-7", "gecko pay review", [ALICE], classification=2, acl=[("everyone", "")])], SyncStats())
+    try:
+        bob, alice = mcp.token("bob"), mcp.token("alice")
+        assert reporting_titles(conn, who("bob")) == ["HR-7: gecko pay review"]                          # Bob's clearance covers it in the app
+        for text in (mcp.call(bob, "team_update")[0], mcp.call(bob, "latest_updates", topic="gecko pay review")[0], mcp.call(alice, "my_work")[0]):
+            assert "gecko" not in text
+    finally:
+        for row in conn.execute("SELECT id FROM documents WHERE connector = 'upd-ceiling'").fetchall():
+            knowledge.delete_document(conn, row["id"])
+        conn.commit()
+
+
+def reporting_titles(conn, p):
+    from app import reporting
+    return [i["title"] for person in reporting.team_update(conn, p)["people"] for i in reporting.everything(person) if "gecko" in i["title"]]

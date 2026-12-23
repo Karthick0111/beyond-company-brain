@@ -136,6 +136,18 @@ def everything(person: dict) -> list[dict]:
     return person["open"] + person["done"] + person["wrote"]
 
 
+def named(conn: sqlite3.Connection, p: Principal, who: str) -> int | None:
+    """The id of the one report `who` names. Naming anyone else gives the same refusal as naming nobody real."""
+    who = str(who or "").strip().lower()
+    if not who:
+        return None
+    matches = [r for r in reports(conn, p.id)
+               if who == r["email"].lower() or who in r["name"].lower() or r["name"].lower().split(" (")[0] in who]
+    if len(matches) != 1:
+        raise ReportingError("That person does not report to you")
+    return matches[0]["id"]
+
+
 def team_update(conn: sqlite3.Connection, p: Principal, days: int | None = None, person_id: int | None = None) -> dict:
     """What the people below `p` are working on. `person_id` narrows it to one of them; asking for
     someone who is not below `p` raises ReportingError, with the same words whether or not they exist."""

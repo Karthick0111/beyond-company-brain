@@ -1,0 +1,33 @@
+{
+  "name": "beyond-company-brain",
+  "version": "0.1.0",
+  "description": "Ask your company's Beyond Company Brain from Claude: answers, the latest on a project, your own work and your team's, each limited to what you are allowed to see.",
+  "author": {
+    "name": "Karthick Raja",
+    "url": "https://github.com/Karthick0111"
+  },
+  "homepage": "https://github.com/Karthick0111/beyond-company-brain",
+  "repository": "https://github.com/Karthick0111/beyond-company-brain",
+  "license": "MIT",
+  "keywords": [
+    "company-knowledge",
+    "access-control",
+    "mcp",
+    "rag"
+  ],
+  "userConfig": {
+    "server_url": {
+      "type": "string",
+      "title": "Company Brain address",
+      "required": true,
+      "description": "The address of your company's Beyond Company Brain, without a trailing slash. For example https://brain.example.com, or http://localhost:8000 for one running on this machine."
+    },
+    "token": {
+      "type": "string",
+      "title": "Personal token",
+      "required": true,
+      "sensitive": true,
+      "description": "Your own token, made under Connect in the Company Brain app. It starts with cb_mcp_, stands for you alone, and can be revoked there."
+    }
+  }
+}
