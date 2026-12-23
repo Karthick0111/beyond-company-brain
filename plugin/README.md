@@ -40,3 +40,7 @@ You do not have to type the skill names: asking "what's the latest on the checko
 
 Claude Code (terminal, desktop app, IDE extensions). Other Claude apps do not ask for the address and token
 a plugin like this needs, so they do not load the connection.
+
+## Privacy
+
+The plugin collects nothing and sends nothing to its author. See the [privacy policy](PRIVACY.md).

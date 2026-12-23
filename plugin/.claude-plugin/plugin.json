@@ -1,6 +1,6 @@
 {
   "name": "beyond-company-brain",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Ask your company's Beyond Company Brain from Claude: answers, the latest on a project, your own work and your team's, each limited to what you are allowed to see.",
   "author": {
     "name": "Karthick Raja",
@@ -9,6 +9,8 @@
   "homepage": "https://github.com/Karthick0111/beyond-company-brain",
   "repository": "https://github.com/Karthick0111/beyond-company-brain",
   "license": "MIT",
+  "privacyPolicyUrl": "https://github.com/Karthick0111/beyond-company-brain/blob/main/plugin/PRIVACY.md",
+  "icon": ".claude-plugin/icon.png",
   "keywords": [
     "company-knowledge",
     "access-control",
